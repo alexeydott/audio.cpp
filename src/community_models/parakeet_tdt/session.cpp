@@ -1,6 +1,7 @@
 #include "engine/community_models/parakeet_tdt/session.h"
-#include "engine/community_models/parakeet_tdt/implementation.h"
+#include "engine/community_models/parakeet_tdt/routing.h"
 
+#include "engine/framework/assets/bundled_assets.h"
 #include "engine/framework/audio/chunking.h"
 #include "engine/framework/runtime/errors.h"
 #include "engine/framework/audio/conversion.h"
@@ -21,9 +22,9 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-constexpr size_t kDefaultWeightContextBytes = 3072ull * 1024ull * 1024ull;
-constexpr size_t kDefaultEncoderGraphArenaBytes = 1024ull * 1024ull * 1024ull;
-constexpr size_t kDefaultDecoderGraphArenaBytes = 256ull * 1024ull * 1024ull;
+constexpr size_t kDefaultWeightContextBytes = 8ull * 1024ull * 1024ull;
+constexpr size_t kDefaultEncoderGraphArenaBytes = 32ull * 1024ull * 1024ull;
+constexpr size_t kDefaultDecoderGraphArenaBytes = 32ull * 1024ull * 1024ull;
 constexpr float kDefaultCenterDurationSec = 2.0f;
 constexpr float kDefaultLeftContextSec = 10.0f;
 constexpr float kDefaultRightContextSec = 2.0f;
@@ -214,7 +215,7 @@ std::string streaming_attention_mode_option(const runtime::SessionOptions& optio
 }
 
 std::filesystem::path default_vad_model_path() {
-    return std::filesystem::path("assets") / "framework" / "models" / "silero_vad";
+    return engine::assets::resolve_bundled_asset(std::filesystem::path("assets") / "framework" / "models" / "silero_vad");
 }
 
 void validate_enum_contract_options(const runtime::SessionOptions& options, const std::string & prefix) {
@@ -296,7 +297,7 @@ ParakeetDecodeOptions ParakeetTDTSessionBase::decode_options_for_request(const r
     if (const auto value = runtime::find_option(request.options, {"keep_language_tags"})) {
         opts.keep_language_tags = runtime::parse_bool_option(*value, "keep_language_tags");
     }
-    const auto & implementation = *assets_->implementation;
+    const auto & implementation = *assets_->impl;
     const bool native_hotwords = implementation.hotwords;
     std::optional<std::string> hotwords;
     if (const auto it = request.options.find("hotwords"); it != request.options.end())
@@ -324,7 +325,7 @@ ParakeetDecodeOptions ParakeetTDTSessionBase::decode_options_for_request(const r
     }
     return opts;
 } catch (const std::runtime_error & error) {
-    if (assets_->implementation->invalid_request_errors)
+    if (assets_->impl->invalid_request_errors)
         throw runtime::InvalidRequestError(error.what());
     throw;
 }
@@ -402,8 +403,10 @@ void ParakeetTDTOfflineSession::prepare(const runtime::SessionPreparationRequest
         (chunk_mode == engine::audio::AudioChunkMode::Auto &&
          (offline_mode_ == "long_form" ||
           (offline_mode_ == "auto" &&
-           request.audio->max_input_samples / std::max(request.audio->channels, 1) >
-               auto_full_context_max_samples_)));
+           // Compare durations at a common rate, matching run() after resampling.
+           static_cast<double>(request.audio->max_input_samples / std::max(request.audio->channels, 1)) *
+                   assets_->config.frontend.sample_rate >
+               static_cast<double>(auto_full_context_max_samples_) * request.audio->sample_rate)));
 
     if (bounded_windows) {
         capacity_samples =
@@ -555,7 +558,6 @@ runtime::TaskResult ParakeetTDTOfflineSession::run_long_form(
     std::vector<int32_t> token_frame_indices;
     std::vector<int32_t> token_durations;
     int64_t center_start = 0;
-    int64_t decoded_frame_offset = 0;
     const int64_t total_samples = static_cast<int64_t>(audio.samples.size());
     const int64_t samples_per_frame =
         assets_->config.frontend.hop_length * assets_->config.encoder.subsampling_factor;
@@ -604,7 +606,8 @@ runtime::TaskResult ParakeetTDTOfflineSession::run_long_form(
                 auto decoded = decoder_->decode_incremental(
                     center_encoded,
                     decode_options,
-                    decoded_frame_offset);
+                    // Timestamp against the source clock, not the number of overlapping frames decoded.
+                    window_start / samples_per_frame + local_start_frame);
                 token_ids.insert(
                     token_ids.end(),
                     decoded.token_ids.begin(),
@@ -618,7 +621,6 @@ runtime::TaskResult ParakeetTDTOfflineSession::run_long_form(
                     decoded.durations.begin(),
                     decoded.durations.end());
             }
-            decoded_frame_offset += center_frames;
         }
         center_start = center_end;
     }
@@ -681,7 +683,7 @@ runtime::TaskResult ParakeetTDTOfflineSession::run_vad_chunks(
     for (const auto& span : spans) {
         auto window = engine::audio::slice_audio_buffer(audio, span);
         const auto original_window_samples = static_cast<int64_t>(window.samples.size());
-        const auto prefix_samples = assets_->implementation->input_prefix_samples;
+        const auto prefix_samples = assets_->impl->input_prefix_samples;
         if (prefix_samples > 0) {
             // Each VAD span is decoded independently. Supply the publisher's
             // prefix to each span, even when VAD removed the recording prefix.
@@ -705,8 +707,8 @@ runtime::TaskResult ParakeetTDTOfflineSession::run_vad_chunks(
             break;
         }
         auto decoded = decoder_->decode(encoded, item_decode_options);
-        if (assets_->implementation->window_timestamps)
-            assets_->implementation->window_timestamps(decoded.word_timestamps, original_window_samples);
+        if (assets_->impl->window_timestamps)
+            assets_->impl->window_timestamps(decoded.word_timestamps, original_window_samples);
         token_count += static_cast<int64_t>(decoded.token_ids.size());
         if (!decoded.text.empty()) {
             if (!text.empty()) {
@@ -755,8 +757,8 @@ ParakeetTDTStreamingSession::ParakeetTDTStreamingSession(
           std::move(options),
           std::move(assets),
           std::move(contract)) {
-    if (assets_->implementation->window_frontend) {
-        window_frontend_ = assets_->implementation->window_frontend(assets_);
+    if (assets_->impl->window_frontend) {
+        window_frontend_ = assets_->impl->window_frontend(assets_);
     }
     const int sample_rate = assets_->config.frontend.sample_rate;
     center_samples_ = seconds_to_samples(
@@ -844,7 +846,6 @@ void ParakeetTDTStreamingSession::reset_stream_state() {
     };
     streaming_decode_options_ = {};
     next_center_start_sample_ = 0;
-    decoded_frame_offset_ = 0;
     buffer_start_sample_ = 0;
     received_samples_ = 0;
     token_ids_.clear();
@@ -923,7 +924,7 @@ bool ParakeetTDTStreamingSession::process_center_window(
             auto decoded = decoder_->decode_incremental(
                 center_encoded,
                 decode_options,
-                decoded_frame_offset_);
+                window_start / samples_per_frame + local_start_frame);
             token_ids_.insert(
                 token_ids_.end(),
                 decoded.token_ids.begin(),
@@ -937,7 +938,6 @@ bool ParakeetTDTStreamingSession::process_center_window(
                 decoded.durations.begin(),
                 decoded.durations.end());
         }
-        decoded_frame_offset_ += center_frames;
     }
     next_center_start_sample_ = center_end;
     return true;

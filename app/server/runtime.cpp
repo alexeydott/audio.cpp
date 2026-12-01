@@ -70,12 +70,12 @@ public:
     engine::runtime::TaskResult run(
         std::string_view role,
         const engine::runtime::TaskSpec & task,
-        const engine::runtime::TaskRequest & request) override {
+        engine::runtime::TaskRequest & request) override {
         return run_(role, task, request);
     }
 
     engine::runtime::TaskResult stream(std::string_view role, const engine::runtime::TaskSpec & task,
-        const engine::runtime::TaskRequest & request, const minitts::app::RecipeEventSink & sink,
+        engine::runtime::TaskRequest & request, const minitts::app::RecipeEventSink & sink,
         const minitts::app::AudioChunkStream * source) override {
         return stream_(role, task, request, sink, source);
     }
@@ -331,6 +331,13 @@ HttpResponse ServerState::handle_model_load(const std::string & body_text) {
             "invalid_request_error");
     }
     auto requested = model_config_from_json(body, request_base_, false);
+    if (requested.device_name.has_value()) {
+        try {
+            resolve_model_device(config_.backend, requested);
+        } catch (const std::exception & error) {
+            throw engine::runtime::InvalidRequestError(error.what());
+        }
+    }
     requested.path = resolve_ui_model_path(engine::io::json::require_string(body, "path"));
     apply_default_session_options(config_, requested);
     if (const auto configured = configured_models_.find(requested.id); configured != configured_models_.end()) {
@@ -928,9 +935,9 @@ HttpResponse ServerState::handle_speech(const std::string & body_text) {
         ? run_streaming_model(model, request, {}, busy_timeout_ms)
         : run_model(model, request, busy_timeout_ms);
     const auto & audio = select_audio_output(timed_result.result);
-    const auto wav = encode_pcm16_wav(audio);
     const auto response_format = engine::io::json::optional_string(body, "response_format", "wav");
     if (response_format == "json" || response_format == "b64_json") {
+        const auto wav = encode_pcm16_wav(audio);
         return json_response(
             "{\"audio\":" + json_quote(base64_encode(wav)) +
             ",\"format\":\"wav\",\"timing\":" + timing_json(timed_result.wall_ms, audio) + "}");
@@ -938,7 +945,7 @@ HttpResponse ServerState::handle_speech(const std::string & body_text) {
     HttpResponse response;
     response.status = 200;
     response.content_type = "audio/wav";
-    response.body = std::string(reinterpret_cast<const char *>(wav.data()), wav.size());
+    response.body = encode_pcm16_wav_string(audio);
     response.headers = timing_headers(timed_result.wall_ms, audio);
     return response;
 }
@@ -1005,13 +1012,11 @@ HttpResponse ServerState::handle_speech_stream(
             request,
             [&](const engine::runtime::StreamEvent & event) {
                 if (event.audio_output.has_value()) {
-                    const auto pcm = encode_pcm16_samples(*event.audio_output);
-                    writer.write(std::string(reinterpret_cast<const char *>(pcm.data()), pcm.size()));
+                    writer.write(encode_pcm16_samples_string(*event.audio_output));
                     wrote_audio = true;
                 }
                 for (const auto & named : event.named_audio_outputs) {
-                    const auto pcm = encode_pcm16_samples(named.audio);
-                    writer.write(std::string(reinterpret_cast<const char *>(pcm.data()), pcm.size()));
+                    writer.write(encode_pcm16_samples_string(named.audio));
                     wrote_audio = true;
                 }
             },
@@ -1175,13 +1180,11 @@ HttpResponse ServerState::handle_speech_live(const HttpRequest & request) {
                 audio,
                 [&](const engine::runtime::StreamEvent & event) {
                     if (event.audio_output.has_value()) {
-                        const auto pcm = encode_pcm16_samples(*event.audio_output);
-                        writer.write(std::string(reinterpret_cast<const char *>(pcm.data()), pcm.size()));
+                        writer.write(encode_pcm16_samples_string(*event.audio_output));
                         wrote_audio = true;
                     }
                     for (const auto & named : event.named_audio_outputs) {
-                        const auto pcm = encode_pcm16_samples(named.audio);
-                        writer.write(std::string(reinterpret_cast<const char *>(pcm.data()), pcm.size()));
+                        writer.write(encode_pcm16_samples_string(named.audio));
                         wrote_audio = true;
                     }
                 },

@@ -1,3 +1,4 @@
+import SoulXSingerPanel from './soulx_singer/SoulXSingerPanel.svelte';
 import AuKPanel from './auk/AuKPanel.svelte';
 import Lfm2AudioPanel from './lfm2_audio/Lfm2AudioPanel.svelte';
 import LiveAvatarPanel from './liveavatar/LiveAvatarPanel.svelte';
@@ -6,6 +7,7 @@ import Drama3Panel from './fish_drama3/Drama3Panel.svelte';
 import D1OmniPanel from './lfm_d1_omni/D1OmniPanel.svelte';
 import SoulXFlashHeadPanel from './soulx_flashhead/SoulXFlashHeadPanel.svelte';
 import LatentSyncPanel from './latentsync/LatentSyncPanel.svelte';
+import TalkingPortraitPanel from './talking_portrait/TalkingPortraitPanel.svelte';
 
 export interface GenericControlReplacements {
   packageButtons?: boolean;
@@ -22,6 +24,26 @@ export interface GenericControlReplacements {
 }
 
 export const modelStudioPanels = {
+  ditto: {
+    component: TalkingPortraitPanel,
+    requestMode: 'panel',
+    blocksRunWhileUploading: false,
+    replacesGenericControls: { text: true, language: true, duration: true, voice: true, chunking: true }
+  },
+  talkinghead: {
+    component: TalkingPortraitPanel,
+    requestMode: 'panel',
+    blocksRunWhileUploading: false,
+    replacesGenericControls: { text: true, language: true, duration: true, voice: true, chunking: true }
+  },
+
+  soulx_singer: {
+    component: SoulXSingerPanel,
+    tasks: ['gen'],
+    requestMode: 'panel',
+    blocksRunWhileUploading: false,
+    replacesGenericControls: { text: true, genSource: true, language: true, voice: true, duration: true }
+  },
   lfm_d1_omni: {
     component: D1OmniPanel,
     requestMode: 'panel',
