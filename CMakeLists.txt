@@ -369,16 +369,23 @@ if (ENGINE_ENABLE_CUDA AND NOT ENGINE_ENABLE_HIP)
     endif()
 endif()
 
-# ⚠ Outside the CUDA block on purpose: ccache is not a CUDA concern, and a
-# CPU-only, Vulkan or HIP build benefits from it just as much. GGML_CCACHE is
-# forced OFF above, so ggml's own probe never runs and nothing caches anything
-# unless the caller wires a launcher up by hand.
 find_program(AUDIOCPP_CCACHE_PROGRAM ccache)
-if (AUDIOCPP_CCACHE_PROGRAM AND
-    NOT CMAKE_C_COMPILER_LAUNCHER AND NOT CMAKE_CXX_COMPILER_LAUNCHER)
-    message(STATUS "ccache is installed (${AUDIOCPP_CCACHE_PROGRAM}) and NOT in use. Rebuilds are much faster with:")
-    message(STATUS "    -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache")
-    message(STATUS "    scripts/build_linux.sh: --ccache")
+if (AUDIOCPP_CCACHE_PROGRAM)
+    set(_AUDIOCPP_CCACHE_LANGUAGES C CXX)
+    if (ENGINE_ENABLE_CUDA)
+        list(APPEND _AUDIOCPP_CCACHE_LANGUAGES CUDA)
+    endif()
+
+    set(_AUDIOCPP_CCACHE_ENABLED OFF)
+    foreach (_LANG IN LISTS _AUDIOCPP_CCACHE_LANGUAGES)
+        if (NOT DEFINED CMAKE_${_LANG}_COMPILER_LAUNCHER)
+            set(CMAKE_${_LANG}_COMPILER_LAUNCHER "${AUDIOCPP_CCACHE_PROGRAM}")
+            set(_AUDIOCPP_CCACHE_ENABLED ON)
+        endif()
+    endforeach()
+    if (_AUDIOCPP_CCACHE_ENABLED)
+        message(STATUS "ccache: on (${AUDIOCPP_CCACHE_PROGRAM})")
+    endif()
 endif()
 
 if (ENGINE_ENABLE_OPENMP)
