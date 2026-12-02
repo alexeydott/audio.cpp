@@ -18,8 +18,17 @@ if [ "${1:-}" = "--inside" ]; then
   backend="$2"
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -q >/dev/null
-  apt-get install -y -q --no-install-recommends git ninja-build python3-pip ca-certificates build-essential curl xz-utils perl patchelf >/dev/null
+  apt-get install -y -q --no-install-recommends git ninja-build python3-pip ca-certificates build-essential curl xz-utils perl patchelf ccache >/dev/null
   pip3 install -q "cmake>=3.28" >/dev/null
+  if command -v ccache >/dev/null 2>&1; then
+    export CCACHE_DIR=/cache/ccache CCACHE_MAXSIZE=20G
+    for language in C CXX CUDA; do
+      launcher="CMAKE_${language}_COMPILER_LAUNCHER"
+      if [[ ! -v $launcher ]]; then
+        export "$launcher=ccache"
+      fi
+    done
+  fi
   flags=(-DENGINE_ENABLE_CUDA=OFF -DENGINE_ENABLE_VULKAN=OFF)
   case "$backend" in
     cuda) flags=(-DENGINE_ENABLE_CUDA=ON -DENGINE_ENABLE_CUDA_GRAPHS=ON -DENGINE_ENABLE_VULKAN=OFF -DGGML_CUDA_NCCL=OFF
@@ -85,4 +94,6 @@ cp "$repo/scripts/build-server-linux-docker.sh" "$out/.build-server-linux-docker
 image=ubuntu:22.04
 [ "$backend" = "cuda" ] && image=nvidia/cuda:13.3.1-devel-ubuntu22.04
 [ "$backend" = "cuda12" ] && image=nvidia/cuda:12.9.1-devel-ubuntu22.04
-docker run --rm --cpus "$(( $(nproc) * 2 / 3 ))" -v "$repo:/src:ro" -v "$(cd "$out" && pwd):/out" -v "$cache/$backend:/cache" "$image" bash /out/.build-server-linux-docker.sh --inside "$backend"
+docker run --rm --cpus "$(( $(nproc) * 2 / 3 ))" \
+  -e CMAKE_C_COMPILER_LAUNCHER -e CMAKE_CXX_COMPILER_LAUNCHER -e CMAKE_CUDA_COMPILER_LAUNCHER \
+  -v "$repo:/src:ro" -v "$(cd "$out" && pwd):/out" -v "$cache/$backend:/cache" "$image" bash /out/.build-server-linux-docker.sh --inside "$backend"

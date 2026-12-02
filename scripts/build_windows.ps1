@@ -635,6 +635,17 @@ $configureArgs = @(
     "-DAUDIOCPP_MODEL_SET=$ModelSet",
     "-DAUDIOCPP_MODELS=$Models"
 )
+$ccache = Get-Command "ccache.exe" -CommandType Application -ErrorAction SilentlyContinue
+$cmakeCache = Join-Path $buildDir "CMakeCache.txt"
+foreach ($language in @("C", "CXX", "CUDA")) {
+    $launcher = "CMAKE_${language}_COMPILER_LAUNCHER"
+    if ($ccache -and -not (Test-Path "Env:$launcher")) {
+        $configureArgs += "-D${launcher}=ccache"
+    } elseif ((Test-Path -LiteralPath $cmakeCache) -and
+        (Select-String -LiteralPath $cmakeCache -Pattern "^${launcher}:[^=]+=ccache$" -Quiet)) {
+        $configureArgs += "-U$launcher"
+    }
+}
 $boringSslArchivePath = if ($BoringSslArchive -ne "") { Convert-ToCMakePath $BoringSslArchive } else { "" }
 if ($boringSslArchivePath -ne "") {
     $configureArgs += "-DAUDIOCPP_BORINGSSL_ARCHIVE=$boringSslArchivePath"
