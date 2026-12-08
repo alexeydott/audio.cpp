@@ -210,6 +210,9 @@ HTTPS listener; that is a separate frontend extension.
 
 ## Config
 
+`threads` defaults to `4`, matching the CLI, and applies to GGML and OpenMP.
+Set `--threads` or the JSON `threads` field to override it.
+
 For ready-to-edit configs with explained paths, voice-library setup, and complete
 requests, see [server examples](../../examples/server/README.md). They cover
 Qwen3-TTS, BreezeTTS, Kokoro, PocketTTS, YuE2, MiniMax Music3, and Parakeet ASR.
@@ -610,7 +613,7 @@ See [streaming_example.json](streaming_example.json):
   "port": 8080,
   "backend": "cuda",
   "device": 0,
-  "threads": 1,
+  "threads": 4,
   "lazy_load": true,
   "models": [
     {
@@ -652,6 +655,17 @@ Run `audiocpp_server --help` for startup flags. Model-specific controls use
 Keep `host` at `127.0.0.1` for local access. `0.0.0.0` binds all interfaces;
 clients connect using the server's actual address, not `0.0.0.0`. Do not expose
 model-management and server-file access to an untrusted network.
+
+### Foreground and background operation
+
+The server normally runs in the foreground. Press `Ctrl+C` to request shutdown.
+On Windows, closing the console window also requests shutdown; it does not leave
+the server running. Console-close cleanup is time-limited, so active inference
+may be terminated before it finishes.
+
+To keep the server running independently of the terminal, use an external
+background launcher or service manager. The server has no built-in detached or
+service mode.
 
 ### Unix-domain sockets
 
@@ -819,6 +833,40 @@ The WebUI's browser-saved voice library is separate from this server directory;
 adding a recording in the browser does not itself create a named WAV in
 `voice_dir`.
 
+## API contract and generated reference
+
+[`server_contract.json`](server_contract.json) is the editable OpenAPI 3.1 description of the
+server HTTP API. The generated [API reference](api.md) includes request fields,
+responses, examples and streaming event formats. `GET /openapi.json` returns the
+source JSON embedded in the running binary, even without `--ui`.
+Use `/health` for build identity and `/v1/models?include_params=true` for the
+selected models' declared request options.
+
+When adding or changing an endpoint, update its JSON definition and descriptions,
+then regenerate the checked-in Markdown reference:
+
+```bash
+python -m pip install -r tools/docs/requirements.txt
+python tools/docs/generate_server_api.py
+python tests/server/test_openapi.py
+```
+
+`python tools/docs/generate_server_api.py --check` fails when `api.md` needs
+regeneration. The focused contract CI also validates OpenAPI,
+route coverage, request fields and examples. For real HTTP checks in the ordinary
+server, run:
+
+```bash
+python tests/server/test_openapi.py --server build/debug/bin/audiocpp_server
+```
+
+The HTTP check uses a lazy metadata-only registration and needs no model weights;
+server logs are saved under `build/logs/server-api-contract/http/`. The document
+is maintained documentation, not runtime request validation. Model specs keep
+model options and capabilities; HTTP formats stay here. Optional frontend modules
+and build-dependent management routes are identified in the contract. Normal C++
+builds do not require the documentation dependencies.
+
 ## Endpoints
 
 Choose the endpoint by the result and transport you need. Not every model
@@ -826,12 +874,14 @@ supports every task, mode, or optional output.
 
 | Need | Endpoint | Input / response |
 |---|---|---|
+| Discover the HTTP API | [`GET /openapi.json`](api.md#get-openapijson) | Bundled OpenAPI JSON, available without loading models or enabling the UI. |
 | Check readiness / configured IDs | <a id="get-health"></a>[`GET /health`](api.md#get-health), <a id="get-v1models"></a>[`GET /v1/models`](api.md#get-v1models) | JSON metadata, including the build version and git commit; a registered model may still be unloaded. |
 | Generate speech | <a id="post-v1audiospeech"></a>[`POST /v1/audio/speech`](api.md#post-v1audiospeech) | JSON text and voice controls; WAV by default, or streaming audio/SSE when supported. |
 | Transcribe a recording | <a id="post-v1audiotranscriptions"></a>[`POST /v1/audio/transcriptions`](api.md#post-v1audiotranscriptions) | Server-local WAV path or file upload; text/timing, optionally transcript SSE. |
-| Get timestamps or speaker labels | <a id="post-v1audiotranscriptionsdetails"></a>[`POST /v1/audio/transcriptions/details`](api.md#post-v1audiotranscriptionsdetails) | Same inputs; includes detail arrays the model actually produces. |
+| Get timestamps or speaker labels | <a id="post-v1audiotranscriptionsdetails"></a>[`POST /v1/audio/transcriptions/details`](api.md#post-v1audiotranscriptionsdetails) | Same inputs; includes detail arrays the model actually produces; with `stream=true`, also words, voice activity and segments as SSE events. |
 | Align a known transcript | <a id="post-v1audioalignments"></a>[`POST /v1/audio/alignments`](api.md#post-v1audioalignments) | Multipart WAV, text and model-required language; word alignment. |
 | Transcribe live capture | <a id="post-v1audiotranscriptionslive"></a>[`POST /v1/audio/transcriptions/live`](api.md#post-v1audiotranscriptionslive) | Incremental raw PCM input and SSE output; native full-duplex HTTP client required. |
+| Live capture with timestamps and segments | <a id="post-v1audiotranscriptionslivedetails"></a>[`POST /v1/audio/transcriptions/live/details`](api.md#post-v1audiotranscriptionslivedetails) | Same input as the live route; the events of the streaming details route. |
 | List discoverable voice names | <a id="get-v1audiovoicesmodelid"></a>[`GET /v1/audio/voices`](api.md#get-v1audiovoicesmodelid) | Configured presets, cached IDs and reference-library names, not every embedded model preset. |
 | Run another audio task | <a id="post-v1tasksrun"></a>[`POST /v1/tasks/run`](api.md#post-v1tasksrun) | Generic framework request/result, including separation and enhancement. |
 | Stream a generic task | <a id="post-v1tasksstream"></a>[`POST /v1/tasks/stream`](api.md#post-v1tasksstream) | Generic events; use `stream_format: "sse"` for incremental delivery. |
@@ -925,25 +975,33 @@ need to evaluate the experimental one.
 ### Experimental CORS
 
 CORS is disabled by default. For trusted local browser demos on a different
-origin from the server, enable it explicitly:
+origin from the server, pass an explicit comma-separated origin allowlist (preferred)
+or `"*"`:
 
 ```bash
-build/debug/bin/audiocpp_server --config server.json --cors-origins "*"
+build/debug/bin/audiocpp_server --config server.json \
+  --cors-origins "http://localhost:3000,http://127.0.0.1:5173"
 ```
 
-or add this server-level field to `server.json`:
+or add this server-level field to `server.json` (either a comma-separated string,
+a JSON array of origins, or `"*"`):
 
 ```json
 {
-  "cors_origins": "*"
+  "cors_origins": ["http://localhost:3000", "http://127.0.0.1:5173"]
 }
 ```
 
+Each explicit origin must use `http://` or `https://` with `host[:port]` and no
+path or trailing slash. Whenever CORS is enabled, responses include `Vary: Origin`
+(preserving any existing `Vary` values), and matching origins receive
+`Access-Control-Allow-Origin`.
+
 > [!WARNING]
 > CORS is not authentication. This experimental support is intended for trusted
-> local web apps only. With `"*"`, any browser origin can make cross-origin API
-> requests and consume local CPU/GPU resources. Do not expose the server on an
-> untrusted network.
+> local web apps only. Prefer an explicit origin allowlist over `"*"`: with `"*"`,
+> any browser origin can make cross-origin API requests and consume local CPU/GPU
+> resources. Do not expose the server on an untrusted network.
 
 ### Experimental parallel model slots
 
@@ -1013,3 +1071,21 @@ when teardown starts; unload completes when resources have been destroyed, and
 physical-memory guards still apply. Registry lookup/snapshot locks never span
 model admission or metadata waits. See the
 [behavior contract](../../docs/maintainers/parallel_server_behavior_contract.md).
+
+## Offline audio output gain and limiting
+
+For complete `/v1/audio/speech` WAV or JSON responses, configure
+`output_gain_db` (default `0`), `peak_policy` (`hard_clip`, the default, or
+`lookahead`), and `ceiling_dbfs` (default `-1`). Gain is applied before the
+existing lookahead limiter and final encoding. With default settings, processing
+is bypassed and output is unchanged.
+
+Set these fields at the root of `server.json` for defaults, or inside a model
+entry for an override. Explicit `--output-gain-db`, `--peak-policy`, and
+`--ceiling-dbfs` command-line fields override configuration fields. The same
+flags control non-streaming CLI WAV output.
+
+This processing supports complete responses only. Active gain or lookahead
+limiting rejects streaming speech requests and streaming CLI output explicitly.
+Generic task and recipe outputs remain unchanged. A streaming model can still
+use these controls when returning a complete speech response.

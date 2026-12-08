@@ -65,6 +65,7 @@ const specsByFamily = new Map(Object.values(specModules).map((spec) => [spec.fam
 export const modelCapabilities = Object.fromEntries(Object.values(specModules).map(spec =>
   [spec.family, [...new Set(Object.values(spec.capabilities || {}).flat())]])) as Record<string, string[]>;
 const exposeAllGgufPackageFamilies = new Set([
+  'gigaedge_tts', 'bs_roformer', 'qwen_audio_jev',
   'zonos2', 'zonos3',
   'fluid_speech', 'haas_asr', 'lfm_d1_omni', 'nemotron_transcribe', 'phonon2_asr',
   'pocket_tts_small', 'realtime_reuse', 'underdog_bark3', 'lfm3_audio',
@@ -73,7 +74,7 @@ const exposeAllGgufPackageFamilies = new Set([
   'latentsync',
   'xtts_v2',
   'canary_asr',
-  'cohere_asr',
+  'cohere_asr', 'cohere_asr2',
   'moss_transcribe_diarize',
   'confucius4_r2t2',
   'audiosr',
@@ -85,6 +86,7 @@ const exposeAllGgufPackageFamilies = new Set([
   'irodori_tts',
   'kitten_tts2',
   'kokoro_tts',
+  'libra_tts',
   'meanvc2',
   'midashenglm_gen',
   'sanotts',
@@ -179,7 +181,7 @@ function exposedPackageRank(entry: PackageEntry, selectedId?: string): number {
 }
 
 function packageLabel(entry: PackageEntry): string {
-  if (entry.family === 'zonos3') return entry.display_name || entry.id;
+  if (entry.family === 'zonos3' || entry.family === 'cohere_asr2') return entry.display_name || entry.id;
   if (entry.family === 'pocket_tts_small') {
     return (entry.display_name || entry.id).replace('PocketTTS Small English ', '').replace(' GGUF', '');
   }

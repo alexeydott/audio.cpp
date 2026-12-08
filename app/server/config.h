@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "engine/framework/core/backend.h"
+#include "engine/framework/audio/output_processing.h"
 
 #include "frontend.h"
 #include "http.h"
@@ -71,6 +72,7 @@ struct ServerModelConfig {
     std::unordered_map<std::string, VoicePreset> voice_presets;
     std::optional<VoicePreset> default_voice_preset;
     std::optional<std::string> default_voice_preset_id;
+    std::optional<engine::audio::AudioOutputOptions> audio_output;
 };
 
 struct ServerConfig {
@@ -90,7 +92,7 @@ struct ServerConfig {
     // Optional name-based device selection (--device-name / "device_name") resolved
     // into (backend, device) before server startup.
     std::optional<std::string> device_name;
-    int threads = 1;
+    int threads = 4;
     bool lazy_load = false;
     bool log_request_body = false;
     uint64_t max_request_body_bytes = kDefaultMaxRequestBodyBytes;
@@ -138,6 +140,7 @@ struct ServerConfig {
     // model preset resolves to <voice_dir>/<name>.wav as the cloning reference.
     std::optional<std::filesystem::path> voice_dir;
     std::vector<ServerModelConfig> models;
+    engine::audio::AudioOutputOptions audio_output;
 };
 
 engine::core::BackendType parse_server_backend(const std::string & value);

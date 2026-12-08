@@ -196,6 +196,21 @@
         "default": 4
       },
       {
+        "name": "codec_window_frames",
+        "type": "int",
+        "description": "Offline codec decode window in frames. Bounds codec device memory by the window instead of the generation length and keeps the window graph for the next take. 0 (the default) decodes the whole generation in one graph. Try 32 where the whole decode does not fit on the device.",
+        "required": false,
+        "min": 0,
+        "default": 0
+      },
+      {
+        "name": "codec_overlap",
+        "type": "bool",
+        "description": "With an offline codec window, decode each window on a worker while the AR model generates, so only the last window is decoded after generation.",
+        "required": false,
+        "default": false
+      },
+      {
         "name": "reuse_prefill",
         "type": "bool",
         "description": "Reuse the most recent complete tokenized prompt and its prefill state in an offline session with resident experts.",
@@ -271,6 +286,13 @@
         "default": 4
       },
       {
+        "name": "cpu_expert_mmap",
+        "type": "bool",
+        "description": "Resident CPU expert layers read their native expert banks from the GGUF's read-only mapping instead of copying them into memory: no anonymous RAM for the banks and no copy at load. The first tokens may fault pages in when the file is not cached. Default false.",
+        "required": false,
+        "default": false
+      },
+      {
         "name": "disk_experts",
         "type": "bool",
         "description": "Read routed expert weights from GGUF on demand into a bounded cache instead of keeping full expert banks resident. Trades speed for memory; default false.",
@@ -315,6 +337,12 @@
         "description": "Use BF16 reference-encoder arithmetic on CUDA with F16/BF16 codec weights; default true. Decoding is unchanged.",
         "required": false,
         "default": true
+      },
+      {
+        "name": "codec_fused_snake",
+        "type": "bool",
+        "description": "Load the codec decoder's snakes with 1/alpha, so CUDA fuses each snake into one kernel; the audio differs from the division by rounding only. Default true on CUDA, false on other backends.",
+        "required": false
       },
       {
         "name": "codec_encoder_chunk_samples",

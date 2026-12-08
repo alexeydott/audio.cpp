@@ -1,12 +1,17 @@
 #include "engine/models/chatterbox/text_tokenizer.h"
 
+#include "engine/framework/text/japanese_kanji_reader.h"
 #include "engine/framework/io/json.h"
 #include "engine/framework/text/unicode_normalization.h"
 #include "unicode.h"
+#include "utf8proc.h"
+#include "engine/framework/io/text.h"
 
 #include <algorithm>
 #include <cctype>
 #include <limits>
+#include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string_view>
 #include <unordered_map>
@@ -21,6 +26,19 @@ struct MergePairHash {
     }
 };
 
+// Chinese glyph -> the string the reference's ChineseCangjieConverter._cangjie_encode
+// returns for it: its Cangjie code, then its rank among the glyphs sharing that code
+// when the rank is not zero.
+using CangjieTable = std::unordered_map<uint32_t, std::string>;
+
+// Loaded on first use; see ChatterboxMultilingualTextResources.
+template <typename T>
+struct LazyTextResource {
+    std::filesystem::path path;
+    std::mutex mutex;
+    std::shared_ptr<const T> value;
+};
+
 struct ChatterboxEnglishTokenizerModel {
     std::unordered_map<std::string, int32_t> vocab;
     std::unordered_map<std::pair<std::string, std::string>, int32_t, MergePairHash> merge_ranks;
@@ -28,6 +46,8 @@ struct ChatterboxEnglishTokenizerModel {
     int32_t unk_id = -1;
     int32_t start_id = -1;
     int32_t stop_id = -1;
+    mutable LazyTextResource<CangjieTable> cangjie;
+    mutable LazyTextResource<engine::text::IpadicKanjiReader> japanese;
 };
 
 namespace {
@@ -184,13 +204,6 @@ std::string replace_spaces_with_marker(const std::string & text) {
     return out;
 }
 
-std::string lower_ascii(std::string text) {
-    std::transform(text.begin(), text.end(), text.begin(), [](unsigned char ch) {
-        return static_cast<char>(std::tolower(ch));
-    });
-    return text;
-}
-
 std::string lower_and_normalize_nfkd(const std::string & text) {
     std::vector<uint32_t> codepoints;
     for (const uint32_t codepoint : unicode_cpts_from_utf8(text)) {
@@ -241,6 +254,109 @@ std::string decompose_korean_hangul(std::string_view text) {
     return trim_spaces(std::move(out));
 }
 
+template <typename T, typename Load>
+std::shared_ptr<const T> lazy_resource(LazyTextResource<T> & resource, Load load) {
+    std::lock_guard<std::mutex> lock(resource.mutex);
+    if (!resource.value && !resource.path.empty()) {
+        resource.value = load(resource.path);
+    }
+    return resource.value;
+}
+
+// Cangjie5_TC.json is a list of "<glyph>\t<code>" strings. The reference builds its
+// maps in file order: a glyph listed twice keeps its last code, and its rank is its
+// first position in that code's list.
+std::shared_ptr<const CangjieTable> load_cangjie_table(const std::filesystem::path & path) {
+    const auto root = engine::io::json::parse_file(path);
+    std::unordered_map<std::string, std::string> glyph_code;
+    std::unordered_map<std::string, std::vector<std::string>> code_glyphs;
+    for (const auto & item : root.as_array()) {
+        const auto & entry = item.as_string();
+        const auto tab = entry.find('\t');
+        if (tab == std::string::npos) {
+            throw std::runtime_error("invalid Cangjie mapping entry in " + path.string());
+        }
+        const auto end = entry.find('\t', tab + 1);
+        std::string glyph = entry.substr(0, tab);
+        std::string code = entry.substr(tab + 1, end == std::string::npos ? std::string::npos : end - tab - 1);
+        code_glyphs[code].push_back(glyph);
+        glyph_code[std::move(glyph)] = std::move(code);
+    }
+    auto table = std::make_shared<CangjieTable>();
+    table->reserve(glyph_code.size());
+    for (const auto & [glyph, code] : glyph_code) {
+        const auto codepoints = unicode_cpts_from_utf8(glyph);
+        if (codepoints.size() != 1) {
+            continue;  // the reference looks glyphs up one character at a time
+        }
+        const uint32_t cp = codepoints[0];
+        // The reference converts only characters of category Lo. The table's other
+        // letters are three bopomofo tone marks (Lm, in the Spacing Modifier Letters
+        // block); its symbols, digits and punctuation are not letters at all.
+        const auto flags = unicode_cpt_flags_from_cpt(cp);
+        if (!flags.is_letter || flags.is_lowercase || flags.is_uppercase || (cp >= 0x02B0U && cp <= 0x02FFU)) {
+            continue;
+        }
+        const auto & glyphs = code_glyphs.at(code);
+        const auto rank = static_cast<size_t>(std::find(glyphs.begin(), glyphs.end(), glyph) - glyphs.begin());
+        table->emplace(cp, rank > 0 ? code + std::to_string(rank) : code);
+    }
+    return table;
+}
+
+// Each glyph of the table becomes its code spelled as [cj_x] tokens and closed by
+// [cj_.], as the reference's ChineseCangjieConverter writes it; everything else
+// passes through.
+//
+// The reference first cuts the text into words with pkuseg and joins them with
+// spaces, so the model was trained with a [SPACE] between words. No segmenter is
+// included here: this is what the reference does when pkuseg is not installed.
+// Spaces in the input are kept, so text that the caller cut into words the way
+// pkuseg does gets the reference's tokens.
+std::string cangjie_convert(const CangjieTable & table, const std::string & text) {
+    std::string out;
+    out.reserve(text.size() * 8);
+    for (const uint32_t cp : unicode_cpts_from_utf8(text)) {
+        const auto it = table.find(cp);
+        if (it == table.end()) {
+            out += unicode_cpt_to_utf8(cp);
+            continue;
+        }
+        for (const char ch : it->second) {
+            out += "[cj_";
+            out.push_back(ch);
+            out.push_back(']');
+        }
+        out += "[cj_.]";
+    }
+    return out;
+}
+
+// Compatibility forms (half-width kana, full-width letters, CJK radicals and
+// compatibility ideographs) become the characters the dictionary is written
+// with, so that they are found there; the NFKD below still applies after.
+std::string normalize_nfkc(const std::string & text) {
+    utf8proc_uint8_t * output = nullptr;
+    const auto size = utf8proc_map(
+        reinterpret_cast<const utf8proc_uint8_t *>(text.data()),
+        static_cast<utf8proc_ssize_t>(text.size()), &output,
+        static_cast<utf8proc_option_t>(UTF8PROC_STABLE | UTF8PROC_COMPOSE | UTF8PROC_COMPAT));
+    const std::unique_ptr<utf8proc_uint8_t, decltype(&std::free)> normalized(output, &std::free);
+    if (size < 0) {
+        throw std::runtime_error(std::string("Chatterbox Japanese text normalization: ") + utf8proc_errmsg(size));
+    }
+    return std::string(reinterpret_cast<const char *>(normalized.get()), static_cast<size_t>(size));
+}
+
+bool has_kanji(const std::string & text) {
+    for (const uint32_t cp : unicode_cpts_from_utf8(text)) {
+        if (cp >= 0x4E00U && cp <= 0x9FFFU) {
+            return true;
+        }
+    }
+    return false;
+}
+
 const std::unordered_set<std::string> & supported_chatterbox_languages() {
     static const std::vector<std::string> codes = supported_chatterbox_language_codes();
     static const std::unordered_set<std::string> languages(codes.begin(), codes.end());
@@ -285,8 +401,9 @@ std::vector<int32_t> encode_marked_text(
 
 }  // namespace
 
-std::shared_ptr<const ChatterboxEnglishTokenizerModel> load_chatterbox_english_tokenizer(
-    const std::filesystem::path & tokenizer_path) {
+namespace {
+
+std::shared_ptr<ChatterboxEnglishTokenizerModel> parse_tokenizer(const std::filesystem::path & tokenizer_path) {
     const auto root = engine::io::json::parse_file(tokenizer_path);
     const auto & model = root.require("model");
     if (model.require("type").as_string() != "BPE") {
@@ -338,6 +455,22 @@ std::shared_ptr<const ChatterboxEnglishTokenizerModel> load_chatterbox_english_t
     tokenizer->special_tokens.erase(
         std::unique(tokenizer->special_tokens.begin(), tokenizer->special_tokens.end()),
         tokenizer->special_tokens.end());
+    return tokenizer;
+}
+
+}  // namespace
+
+std::shared_ptr<const ChatterboxEnglishTokenizerModel> load_chatterbox_english_tokenizer(
+    const std::filesystem::path & tokenizer_path) {
+    return parse_tokenizer(tokenizer_path);
+}
+
+std::shared_ptr<const ChatterboxEnglishTokenizerModel> load_chatterbox_multilingual_tokenizer(
+    const std::filesystem::path & tokenizer_path,
+    const ChatterboxMultilingualTextResources & resources) {
+    auto tokenizer = parse_tokenizer(tokenizer_path);
+    tokenizer->cangjie.path = resources.cangjie_mapping;
+    tokenizer->japanese.path = resources.japanese_dictionary;
     return tokenizer;
 }
 
@@ -407,12 +540,13 @@ std::string normalize_chatterbox_tts_text(const std::string & text) {
 std::vector<std::string> supported_chatterbox_language_codes() {
     return {
         "ar", "da", "de", "el", "en", "es", "fi", "fr", "hi", "it",
-        "ko", "ms", "nl", "no", "pl", "pt", "sv", "sw", "tr",
+        "ja", "ko", "ms", "nl", "no", "pl", "pt", "sv", "sw", "tr",
+        "zh",
     };
 }
 
 std::string normalize_chatterbox_language_code(const std::string & language) {
-    std::string normalized = lower_ascii(trim_spaces(language.empty() ? "en" : language));
+    std::string normalized = engine::io::lowercase_ascii(trim_spaces(language.empty() ? "en" : language));
     const auto dash = normalized.find('-');
     if (dash != std::string::npos) {
         normalized = normalized.substr(0, dash);
@@ -440,9 +574,46 @@ std::vector<int32_t> encode_chatterbox_multilingual_text(
     const std::string & language) {
     const auto & tokenizer = tokenizer_base;
     const std::string normalized_language = normalize_chatterbox_language_code(language);
-    std::string prepared = lower_and_normalize_nfkd(text);
+    std::shared_ptr<const engine::text::IpadicKanjiReader> japanese;
+    std::string prepared = text;
+    if (normalized_language == "ja") {
+        japanese = lazy_resource(tokenizer.japanese, [](const std::filesystem::path & path) {
+            return std::make_shared<const engine::text::IpadicKanjiReader>(path);
+        });
+        // NFKC before the lookup: the dictionary's words are written with composed,
+        // canonical characters. The reference normalizes the readings too (NFKD at
+        // the end of its hiragana_normalize), which the step below keeps.
+        prepared = normalize_nfkc(prepared);
+        if (japanese) {
+            std::string kana;
+            kana.reserve(prepared.size() * 2);
+            for (const auto & segment : japanese->resolve_readings(prepared)) {
+                // Chatterbox distinguishes these kanji readings from the particles は/へ.
+                if (has_kanji(segment.text) &&
+                    (segment.reading.compare(0, 3, "\xE3\x81\xAF") == 0 ||
+                     segment.reading.compare(0, 3, "\xE3\x81\xB8") == 0)) {
+                    kana.push_back(' ');
+                }
+                kana += segment.reading;
+            }
+            prepared = std::move(kana);
+        }
+    }
+    prepared = lower_and_normalize_nfkd(prepared);
     if (normalized_language == "ko") {
         prepared = decompose_korean_hangul(prepared);
+    } else if (normalized_language == "zh") {
+        const auto cangjie = lazy_resource(tokenizer.cangjie, load_cangjie_table);
+        if (!cangjie) {
+            throw std::runtime_error("Chatterbox Chinese needs the Cangjie mapping (Cangjie5_TC.json)");
+        }
+        prepared = cangjie_convert(*cangjie, prepared);
+    } else if (normalized_language == "ja" && !japanese && has_kanji(prepared)) {
+        // With a dictionary, a kanji it cannot read stays in the text (the model
+        // skips it) rather than failing the whole sentence.
+        throw std::runtime_error(
+            "Chatterbox Japanese text with kanji needs the Japanese dictionary (chatterbox-ja.dict, "
+            "next to the model or in its package); without it, write the text in kana");
     }
     return encode_marked_text(tokenizer, "[" + normalized_language + "]" + replace_spaces_with_marker(prepared));
 }

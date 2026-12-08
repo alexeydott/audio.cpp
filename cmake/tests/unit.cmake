@@ -48,7 +48,12 @@ if (AUDIOCPP_BUILD_C_API)
             ${AUDIOCPP_EXPORT_TOOL_ARGS})
         set_tests_properties(audiocpp_c_api_exports PROPERTIES SKIP_RETURN_CODE 77)
     endif()
+    add_engine_test(capi_session_backend_test tests/unittests/test_capi_session_backend.cpp)
+    add_engine_test(capi_stream_callback_test tests/unittests/test_capi_stream_callback.cpp)
 endif()
+
+# cache_key
+add_engine_test(cache_key_test tests/unittests/test_cache_key.cpp --log)
 
 # chat_session
 add_engine_test(chat_session_test tests/unittests/test_chat_session.cpp --log)
@@ -63,6 +68,9 @@ add_engine_test(chinese_normalization_test tests/unittests/test_chinese_normaliz
 
 # chinese_variant
 add_engine_test(chinese_variant_test tests/unittests/test_chinese_variant.cpp)
+
+# io_text
+add_engine_test(io_text_test tests/unittests/test_io_text.cpp)
 
 # citrinet_tokenizer_decode
 add_engine_test(citrinet_tokenizer_decode_test tests/unittests/test_citrinet_tokenizer_decode.cpp)
@@ -84,10 +92,25 @@ add_engine_test(cpu_extra_buffers_test tests/unittests/test_cpu_extra_buffers.cp
 # Filesystem byte cache (no model checkpoints).
 add_engine_test(disk_cache_test tests/unittests/test_disk_cache.cpp --log)
 
+# Decoder prompts and token suppression for CrisperWhisper and plain Whisper checkpoints (synthetic tokenizers)
+if (crisperwhisper IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(crisperwhisper_prompt_test tests/unittests/test_crisperwhisper_prompt.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/model_specs/crisperwhisper.json)
+endif()
+
 # Transcript-to-word timestamp alignment (CrisperWhisper)
 if (crisperwhisper IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(crisperwhisper_transcript_alignment_test
         tests/unittests/test_crisperwhisper_transcript_alignment.cpp)
+    # Encoder flash attention: option resolution and the same output as explicit attention
+    add_engine_test(crisperwhisper_encoder_attention_test
+        tests/unittests/test_crisperwhisper_encoder_attention.cpp)
+endif()
+
+# Long-form window planning on synthetic words and speech energy (CrisperWhisper)
+if (crisperwhisper IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(crisperwhisper_longform_test
+        tests/unittests/test_crisperwhisper_longform.cpp)
 endif()
 
 # ctc_host_decoder
@@ -154,6 +177,11 @@ if (firered_vad IN_LIST AUDIOCPP_LINKED_MODELS)
     add_executable(firered_vad_rules_test tests/firered_vad/test_rules.cpp)
     target_link_libraries(firered_vad_rules_test PRIVATE engine_runtime ggml)
     add_test(NAME firered_vad_rules_test COMMAND firered_vad_rules_test)
+endif()
+
+# Request options: default text chunk mode (Fish Audio S2)
+if (fish_audio IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(fish_audio_text_chunk_mode_test tests/fish_audio/text_chunk_mode_test.cpp)
 endif()
 
 # Expert quantization, reference caching and sampling (Drama3)
@@ -250,6 +278,10 @@ if (lfm3_audio IN_LIST AUDIOCPP_LINKED_MODELS)
 endif()
 
 # llama_bpe_pretokenizer_hook
+if (libra_tts IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(libra_tts_english_pronunciation_test tests/libra_tts/test_english_pronunciation.cpp)
+endif()
+
 add_engine_test(llama_bpe_pretokenizer_hook_test tests/unittests/test_llama_bpe_pretokenizer_hook.cpp)
 
 # lstm_sequence
@@ -339,9 +371,10 @@ if (nemo_conformer_ctc IN_LIST AUDIOCPP_LINKED_MODELS)
     target_compile_definitions(nemo_conformer_ctc_test PRIVATE ENGINE_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
 endif()
 
-# Streaming frame scheduling and frontend state (Nemotron Diarization)
+# Streaming frame scheduling, frontend state and the embedding artifact (Nemotron Diarization)
 if (nemotron_3_diar IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(nemotron_3_diar_streaming_test tests/nemotron_3_diar/streaming_schedule_test.cpp)
+    add_engine_test(nemotron_3_diar_embedding_artifact_test tests/nemotron_3_diar/embedding_artifact_test.cpp)
 endif()
 
 # Speaker tagging and word-event assembly (Nemotron ASR)
@@ -496,6 +529,46 @@ target_link_libraries(server_pcm16_encode_test PRIVATE Threads::Threads)
 if (WIN32)
     target_link_libraries(server_pcm16_encode_test PRIVATE ws2_32)
 endif()
+add_engine_test(server_detail_stream_test tests/unittests/test_server_detail_stream.cpp)
+target_sources(server_detail_stream_test PRIVATE ${server_selection_sources})
+target_include_directories(server_detail_stream_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/server
+    "${AUDIOCPP_SERVER_TEST_GENERATED_DIR}"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_link_libraries(server_detail_stream_test PRIVATE Threads::Threads)
+if (WIN32)
+    target_link_libraries(server_detail_stream_test PRIVATE ws2_32)
+endif()
+set(AUDIOCPP_SERVER_OMP_TEST_GENERATED_DIR
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/server_omp_threads_test")
+file(MAKE_DIRECTORY "${AUDIOCPP_SERVER_OMP_TEST_GENERATED_DIR}")
+file(WRITE "${AUDIOCPP_SERVER_OMP_TEST_GENERATED_DIR}/server_frontend_module_declarations.inc"
+    "std::unique_ptr<ServerFrontendModule> make_omp_threads_probe_frontend();\n")
+file(WRITE "${AUDIOCPP_SERVER_OMP_TEST_GENERATED_DIR}/server_frontend_module_registrations.inc"
+    "registry.add(&make_omp_threads_probe_frontend);\n")
+add_engine_test(server_omp_threads_test tests/unittests/test_server_omp_threads.cpp)
+target_sources(server_omp_threads_test PRIVATE ${server_selection_sources})
+target_include_directories(server_omp_threads_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/server
+    "${AUDIOCPP_SERVER_OMP_TEST_GENERATED_DIR}"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_link_libraries(server_omp_threads_test PRIVATE Threads::Threads)
+if (WIN32)
+    target_link_libraries(server_omp_threads_test PRIVATE ws2_32)
+endif()
+if (ENGINE_ENABLE_OPENMP)
+    target_link_libraries(server_omp_threads_test PRIVATE OpenMP::OpenMP_CXX)
+endif()
+add_engine_test(server_cors_test tests/unittests/test_server_cors.cpp)
+target_sources(server_cors_test PRIVATE ${server_selection_sources})
+target_include_directories(server_cors_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/server
+    "${AUDIOCPP_SERVER_TEST_GENERATED_DIR}"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_link_libraries(server_cors_test PRIVATE Threads::Threads)
+if (WIN32)
+    target_link_libraries(server_cors_test PRIVATE ws2_32)
+endif()
 add_executable(server_runtime_selection_test
     tests/unittests/test_server_runtime_selection.cpp ${server_selection_sources})
 target_include_directories(server_runtime_selection_test PRIVATE
@@ -523,6 +596,18 @@ if (WIN32)
     target_link_libraries(server_voice_preset_test PRIVATE ws2_32)
 endif()
 add_test(NAME server_voice_preset_test COMMAND server_voice_preset_test)
+# Speech request errors the caller can fix are 400s; unread top-level fields are reported.
+add_executable(server_request_errors_test
+    tests/unittests/test_server_request_errors.cpp ${server_selection_sources})
+target_include_directories(server_request_errors_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/server
+    "${AUDIOCPP_SERVER_TEST_GENERATED_DIR}"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_link_libraries(server_request_errors_test PRIVATE engine_runtime ggml Threads::Threads)
+if (WIN32)
+    target_link_libraries(server_request_errors_test PRIVATE ws2_32)
+endif()
+add_test(NAME server_request_errors_test COMMAND server_request_errors_test)
 add_executable(session_pool_test tests/unittests/test_session_pool.cpp)
 target_include_directories(session_pool_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/app/server)
 target_link_libraries(session_pool_test PRIVATE engine_runtime ggml-base Threads::Threads)
@@ -566,6 +651,7 @@ add_engine_test(text_chunking_test tests/unittests/test_text_chunking.cpp)
 
 # text_normalization
 add_engine_test(text_normalization_test tests/unittests/test_text_normalization.cpp)
+add_engine_test(text_normalization_frontend_test tests/unittests/test_text_normalization_frontend.cpp --log)
 
 # Text rules, source-filter math and graph-cache behavior (Tiny Voca)
 if (tiny_voca IN_LIST AUDIOCPP_LINKED_MODELS)
@@ -663,3 +749,16 @@ add_engine_test(zipformer_modules_test tests/unittests/test_zipformer_modules.cp
 if (zonos3 IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(zonos3_text_test tests/zonos3/text_test.cpp)
 endif()
+
+# conv1d_direct: the direct Conv1d / ConvTranspose1d custom op against the ggml im2col path
+add_engine_test(conv1d_direct_test tests/unittests/test_conv1d_direct.cpp)
+
+# Streaming pause tracking and loader capabilities (VieNeu-TTS v3 Turbo)
+if (vieneu_v3_turbo IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(vieneu_v3_turbo_streaming_test
+        tests/vieneu_v3_turbo/test_streaming.cpp)
+    target_link_libraries(vieneu_v3_turbo_streaming_test PRIVATE engine_model_vieneu_v3_turbo)
+endif()
+
+# hift_vocoder: the vocoder's conv1d_direct path against its ggml_conv_1d graphs (generated weights)
+add_engine_test(hift_vocoder_direct_test tests/unittests/test_hift_vocoder_direct.cpp)

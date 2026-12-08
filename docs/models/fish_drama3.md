@@ -254,7 +254,7 @@ four CPU MoE layers; CPU share is zero.
 Use the [shared MoE controls](../usage.md#shared-moe-session-controls) via CLI
 flags, `--session-option`, or the server model's `session_options`.
 Legacy `fish_drama3.disk_experts`, `.pin_experts`, `.expert_cache_size`,
-`.disk_expert_read_threads`, and `.cpu_expert_layers` aliases remain accepted;
+`.disk_expert_read_threads`, `.cpu_expert_layers`, and `.cpu_expert_mmap` aliases remain accepted;
 supplying both a canonical key and its alias is an error, even with equal values.
 CPU counts select the first N MoE ordinals, skipping dense-only backbone layers.
 CPU-selected layers override `moe_cpu_share` and retain bounded CPU caches in
@@ -271,6 +271,8 @@ are rejected without staging, preserving alias equivalence.
 | `fish_drama3.tower_prefill_cache_mb` | `int` | `256` | Bounded cache of audio-tower prefill graphs, in MiB. Reuses exact shapes and their CUDA captures. Zero disables it. Declared range: minimum 0, maximum 4096. |
 | `fish_drama3.codec_batch_frames` | `int` | `4` | Streaming codec batch ceiling. Starts at one frame and grows to this size; partial final batches are flushed. Offline decoding is unchanged. Declared range: minimum 1. |
 | `fish_drama3.codec_async_decode` | `bool` | `true` | Overlap streaming codec decoding with AR generation on the dedicated codec backend. Uses a bounded queue and waits for all audio before completing the request. |
+| `fish_drama3.codec_window_frames` | `int` | `0` | Offline codec decode window in frames. 0 decodes the whole generation in one graph, which grows with the take (about 5 MiB of device memory per frame). A window bounds codec device memory by the window instead of the generation length and keeps the window graph for the next take. Turn it on (`32`) where the whole decode does not fit beside the model, for example long takes on a 12 GB card. Declared range: minimum 0. |
+| `fish_drama3.codec_overlap` | `bool` | `false` | With an offline codec window, decode each window on a worker while the AR model generates, so only the last window is decoded after generation. It adds a worker thread that shares the device with the backbone; turn it on together with `codec_window_frames` to hide the window decodes behind generation. |
 | `fish_drama3.device_sampling` | `bool` | `false` | Enable tower decode and codebook sampling in one cached backend graph. Disabled by default; enabled by cuda_perf unless explicitly overridden. Uses F32 probabilities; sampled outputs may differ from the host sampler. |
 | `fish_drama3.reuse_prefill` | `bool` | `false` | Reuse the most recent complete tokenized prompt and its prefill state in an offline session with resident experts. |
 | `fish_drama3.reuse_reference_prefill` | `bool` | `false` | Prefill the reference prefix separately and reuse its state in an offline session with resident experts. Changes sampled output relative to monolithic prefill. |
@@ -280,6 +282,7 @@ are rejected without staging, preserving alias equivalence.
 | `fish_drama3.profile_first_audio` | `bool` | `false` | Emit first-audio stage timings to stderr for performance diagnosis. Disabled by default. |
 | `fish_drama3.context_length` | `int` | `2048` | Cache capacity for prompt plus generated frames; includes references and history. Declared range: minimum 1. |
 | `moe_cpu_expert_layers` | `int` | `4` | Number of the 40 expert banks kept and evaluated on CPU; use 4 for a 24 GB profile or 24 for a 16 GB profile. Dense layers and the tower use the selected backend. Declared range: minimum 0, maximum 40. |
+| `moe_cpu_expert_mmap` | `bool` | `false` | Resident CPU expert layers read their native expert banks from the GGUF's read-only mapping instead of copying them into memory: no anonymous RAM for the banks and no copy at load. The first tokens may fault pages in when the file is not cached. Default false. |
 | `moe_cpu_share` | `float` | `0` | CPU share of eligible staged GPU misses, 0–1; requires `moe_disk_experts=true`. CPU-selected layers take precedence. |
 | `moe_disk_experts` | `bool` | `false` | Read routed expert weights from GGUF on demand into a bounded cache instead of keeping full expert banks resident. Trades speed for memory; default false. |
 | `moe_pin_experts` | `bool` | `false` | Keep full expert banks in pinned host RAM for direct cache-miss uploads. Requires staged mode and pinned host-buffer support. Both canonical and legacy spellings reject true without staging. |
@@ -287,6 +290,7 @@ are rejected without staging, preserving alias equivalence.
 | `moe_disk_expert_read_threads` | `int` | `1` | Host workers for copying selected GGUF experts into staging when disk_experts is enabled and pin_experts is false. Default 1 preserves serial reads; values above 1 use OpenMP or Apple dispatch. Declared range: minimum 1, maximum 64. |
 | `fish_drama3.codec_encoder_f32_accumulation` | `bool` | `false` | Use F32 accumulation for F16 reference-encoder GEMMs on Vulkan. Try this if voice cloning produces incomplete speech or reaches the token limit. Other backends and codec decoding are unchanged. |
 | `fish_drama3.codec_encoder_bf16_compute` | `bool` | `true` | Use BF16 reference-encoder arithmetic on CUDA with F16/BF16 codec weights; default true. Decoding is unchanged. |
+| `fish_drama3.codec_fused_snake` | `bool` | `true` on CUDA, `false` elsewhere | Load the codec decoder's snakes with 1/alpha, so the CUDA backend fuses each snake (mul, sin, sqr, mul, add) into one kernel. Multiplying by 1/alpha differs from dividing by alpha by rounding only. Codes are unchanged. |
 | `fish_drama3.codec_encoder_chunk_samples` | `int` | `0` | Reference-encoder convolution chunk size in samples at the codec sample rate. Use 0 for full encoding or a positive multiple of 512; default 0. Declared range: minimum 0. |
 | `fish_drama3.codec_backend` | `same`, `cpu` | `same` | Run the codec on the selected backend or on CPU. |
 

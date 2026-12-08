@@ -313,6 +313,11 @@ struct audiocpp_session {
         queued_events.pop_front();
         return event;
     }
+    bool has_backend_info = false;
+    std::string backend_name;
+    int backend_device = 0;
+    std::string backend_device_name;
+    std::string backend_device_description;
     struct PreparedSeed {
         std::weak_ptr<const char> revision;
         std::string value;
@@ -750,6 +755,16 @@ audiocpp_status audiocpp_session_create_with_impl(
                 });
             }
         }
+        const auto resolved = engine::core::resolve_effective_backend_device(session_options.backend);
+        handle->has_backend_info = true;
+        handle->backend_name = !resolved.info.backend_option.empty()
+            ? resolved.info.backend_option
+            : (!resolved.info.backend.empty()
+                ? resolved.info.backend
+                : engine::core::backend_option_label(resolved.type));
+        handle->backend_device = resolved.device;
+        handle->backend_device_name = resolved.info.device_name;
+        handle->backend_device_description = resolved.info.description;
         *out_session = handle.release();
         return AUDIOCPP_OK;
     });
@@ -767,6 +782,24 @@ void audiocpp_session_cancel(audiocpp_session * session) {
 const char * audiocpp_session_family(const audiocpp_session * session) {
     if (session == nullptr) return kEmptyString;
     return session->family.c_str();
+}
+
+audiocpp_status audiocpp_session_backend(const audiocpp_session * session,
+                                         const char ** out_backend,
+                                         int * out_device,
+                                         const char ** out_device_name,
+                                         const char ** out_device_description) {
+    if (session == nullptr) {
+        return fail(AUDIOCPP_ERR_INVALID_ARGUMENT, "session must be non-null");
+    }
+    if (!session->has_backend_info) {
+        return fail(AUDIOCPP_ERR_NOT_AVAILABLE, "session backend metadata is not available");
+    }
+    assign_out(out_backend, session->backend_name);
+    if (out_device != nullptr) *out_device = session->backend_device;
+    assign_out(out_device_name, session->backend_device_name);
+    assign_out(out_device_description, session->backend_device_description);
+    return AUDIOCPP_OK;
 }
 
 audiocpp_status audiocpp_session_prepare(audiocpp_session * session, const audiocpp_request * request) {
@@ -1365,6 +1398,27 @@ audiocpp_status audiocpp_stream_policy(const audiocpp_session * session,
         }
         if (out_preferred_chunk_seconds != nullptr) {
             *out_preferred_chunk_seconds = policy.preferred_audio_chunk_seconds;
+        }
+        return AUDIOCPP_OK;
+    });
+}
+
+audiocpp_status audiocpp_stream_set_event_callback(audiocpp_session * session,
+                                                   audiocpp_stream_event_callback callback,
+                                                   void * user_data) {
+    if (session == nullptr) {
+        return fail(AUDIOCPP_ERR_INVALID_ARGUMENT, "session must be non-null");
+    }
+    { const audiocpp_status s = require_streaming(session); if (s != AUDIOCPP_OK) return s; }
+    return guard([&] {
+        if (callback != nullptr) {
+            session->streaming().set_stream_event_sink([callback, user_data](const rt::StreamEvent & event) {
+                rt::StreamEvent copy = event;
+                auto wrapped = wrap_event(std::move(copy));
+                callback(wrapped.get(), user_data);
+            });
+        } else {
+            session->streaming().set_stream_event_sink({});
         }
         return AUDIOCPP_OK;
     });

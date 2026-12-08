@@ -11,6 +11,16 @@ if (neutts IN_LIST AUDIOCPP_LINKED_MODELS)
     target_include_directories(fsq_codec_lifecycle_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 endif()
 
+# qwen_audio_jev
+if (qwen_audio_jev IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test_target(qwen_audio_jev_reference tests/qwen_audio_jev/reference.cpp)
+    target_sources(qwen_audio_jev_reference PRIVATE app/cli/args.cpp)
+    target_include_directories(qwen_audio_jev_reference PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    add_engine_test_target(qwen_audio_jev_session_lifecycle tests/qwen_audio_jev/session_lifecycle.cpp)
+    target_sources(qwen_audio_jev_session_lifecycle PRIVATE app/cli/args.cpp)
+    target_include_directories(qwen_audio_jev_session_lifecycle PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+endif()
+
 # talkinghead
 if (talkinghead IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test_target(talkinghead_components tests/talkinghead/components.cpp)
@@ -22,6 +32,11 @@ if (ace_step IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(ace_step_reference_audio_test tests/ace_step/reference_audio.cpp --log)
     add_engine_test_target(ace_step_timbre_cache_probe tests/ace_step/timbre_cache_probe.cpp)
 endif()
+
+# ASR timestamp clock contract; explicit checkpoint-dependent invocation.
+add_engine_test_target(asr_timestamp_sample_rate_test tests/audio/asr_timestamp_sample_rate.cpp)
+target_sources(asr_timestamp_sample_rate_test PRIVATE app/cli/args.cpp)
+target_include_directories(asr_timestamp_sample_rate_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
 # asr_standalone_gguf
 if (hviske_asr IN_LIST AUDIOCPP_LINKED_MODELS)
@@ -151,6 +166,13 @@ endif()
 # causal_decoder_chunked_prefill
 add_engine_test(causal_decoder_chunked_prefill_test tests/unittests/test_causal_decoder_chunked_prefill.cpp)
 
+# chatterbox
+if (chatterbox IN_LIST AUDIOCPP_LINKED_MODELS)
+    # Manual parity probe: reference ids from tests/chatterbox/chatterbox_reference_ids.py.
+    add_executable(chatterbox_cjk_tokens tests/chatterbox/chatterbox_cjk_tokens_main.cpp)
+    target_link_libraries(chatterbox_cjk_tokens PRIVATE engine_runtime)
+endif()
+
 # confucius4_r2t2
 if (confucius4_r2t2 IN_LIST AUDIOCPP_LINKED_MODELS)
     add_executable(test_confucius4_r2t2_graph_reuse tests/confucius4_r2t2/test_graph_reuse.cpp)
@@ -198,6 +220,11 @@ if (earshot_vad IN_LIST AUDIOCPP_LINKED_MODELS)
         ENGINE_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}"
         ENGINE_TEST_ASSET_ROOT="${ENGINE_UNITTEST_ASSET_ROOT}"
     )
+    # earshot2_vad is built with earshot_vad
+    add_executable(earshot2_vad_probe tests/earshot2_vad/probe.cpp)
+    target_link_libraries(earshot2_vad_probe PRIVATE engine_runtime ggml)
+    add_engine_test(earshot2_vad_test tests/earshot2_vad/earshot2_vad_test.cpp)
+    target_compile_definitions(earshot2_vad_test PRIVATE ENGINE_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
 endif()
 
 # echo_tts
@@ -251,6 +278,33 @@ endif()
 if (firered_vad IN_LIST AUDIOCPP_LINKED_MODELS)
     add_executable(firered_vad_probe tests/firered_vad/probe.cpp)
     target_link_libraries(firered_vad_probe PRIVATE engine_runtime ggml)
+endif()
+
+# fish_audio
+if (fish_audio IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test_target(fish_codes_parity_probe tests/fish_audio/fish_codes_parity_probe.cpp)
+    set(AUDIOCPP_FISH_AUDIO_TEST_MODEL "" CACHE FILEPATH "Local Fish Audio S2 GGUF for the native batching test")
+    add_engine_test_target(fish_audio_batch_test tests/fish_audio/batch_test.cpp)
+    # Wraps cudaMalloc/cudaFree at link time, so it needs GNU-style --wrap and ggml-cuda linked into the test.
+    set(AUDIOCPP_FISH_BATCH_ALLOC_TEST OFF)
+    if (ENGINE_ENABLE_CUDA AND NOT BUILD_SHARED_LIBS AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        set(AUDIOCPP_FISH_BATCH_ALLOC_TEST ON)
+        add_engine_test_target(fish_audio_batch_alloc_failure_test tests/fish_audio/batch_alloc_failure_test.cpp)
+        target_link_options(fish_audio_batch_alloc_failure_test PRIVATE
+            "LINKER:--wrap=cudaMalloc" "LINKER:--wrap=cudaFree")
+    endif()
+    if (AUDIOCPP_FISH_AUDIO_TEST_MODEL)
+        add_test(NAME fish_audio_batch COMMAND fish_audio_batch_test
+            --model "${AUDIOCPP_FISH_AUDIO_TEST_MODEL}"
+            --voice-ref "${CMAKE_CURRENT_SOURCE_DIR}/assets/resources/b.wav"
+            --reference-text "Some call me nature. Others call me Mother Nature. I have been here for over four and a half billion years.")
+        if (AUDIOCPP_FISH_BATCH_ALLOC_TEST)
+            add_test(NAME fish_audio_batch_alloc_failure COMMAND fish_audio_batch_alloc_failure_test
+                --model "${AUDIOCPP_FISH_AUDIO_TEST_MODEL}"
+                --voice-ref "${CMAKE_CURRENT_SOURCE_DIR}/assets/resources/b.wav"
+                --reference-text "Some call me nature. Others call me Mother Nature. I have been here for over four and a half billion years.")
+        endif()
+    endif()
 endif()
 
 # fish_drama3
@@ -777,6 +831,16 @@ add_engine_test(lfm_decoder_test
     tests/unittests/test_lfm_decoder.cpp
     --backend cpu --log "${CMAKE_CURRENT_BINARY_DIR}/lfm_decoder_test.log")
 
+# libra_tts
+if (libra_tts IN_LIST AUDIOCPP_LINKED_MODELS)
+    set(AUDIOCPP_LIBRA_TTS_TEST_MODEL
+        "${CMAKE_CURRENT_SOURCE_DIR}/models/Libra-TTS-GGUF/libra-tts-q8_0.gguf"
+        CACHE FILEPATH "Libra-TTS checkpoint with a streaming model spec")
+    add_engine_test(libra_tts_streaming_session_test
+        tests/libra_tts/test_streaming_session.cpp "${AUDIOCPP_LIBRA_TTS_TEST_MODEL}")
+    set_tests_properties(libra_tts_streaming_session_test PROPERTIES SKIP_RETURN_CODE 125 TIMEOUT 300)
+endif()
+
 # m5_tts
 if (m5_tts IN_LIST AUDIOCPP_LINKED_MODELS)
     add_executable(m5_tts_components tests/m5_tts/components.cpp app/cli/args.cpp)
@@ -983,6 +1047,13 @@ if (mulacover IN_LIST AUDIOCPP_LINKED_MODELS)
     target_link_libraries(mulacover_components PRIVATE engine_runtime ggml)
     add_executable(mulacover_waveform tests/mulacover/waveform.cpp)
     target_link_libraries(mulacover_waveform PRIVATE engine_runtime ggml)
+endif()
+
+# cohere_asr2
+if (cohere_asr2 IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test_target(cohere_asr2_reference_test tests/cohere_asr2/reference_test.cpp)
+    target_include_directories(cohere_asr2_reference_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_sources(cohere_asr2_reference_test PRIVATE app/cli/args.cpp)
 endif()
 
 # nemo_mel_migration_probe
@@ -1354,6 +1425,16 @@ if (voice_isolator IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(voice_isolator_domain_test tests/voice_isolator/test_domain.cpp)
 endif()
 
+# voxcpm2
+if (voxcpm2 IN_LIST AUDIOCPP_LINKED_MODELS)
+    set(AUDIOCPP_VOXCPM2_TEST_MODEL "" CACHE FILEPATH "Local VoxCPM2 GGUF for the step-input test")
+    add_engine_test_target(voxcpm2_step_inputs_test tests/voxcpm2/step_inputs_test.cpp)
+    if (AUDIOCPP_VOXCPM2_TEST_MODEL)
+        add_test(NAME voxcpm2_step_inputs COMMAND voxcpm2_step_inputs_test
+            --model "${AUDIOCPP_VOXCPM2_TEST_MODEL}")
+    endif()
+endif()
+
 # voxmel_tts
 if (voxmel_tts IN_LIST AUDIOCPP_LINKED_MODELS)
     add_executable(voxmel_tts_components tests/voxmel_tts/components.cpp app/cli/args.cpp)
@@ -1503,4 +1584,20 @@ if (zonos3 IN_LIST AUDIOCPP_LINKED_MODELS)
             PASS_REGULAR_EXPRESSION "PASS"
             WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
     endif()
+endif()
+
+# gigaedge_tts
+if (gigaedge_tts IN_LIST AUDIOCPP_LINKED_MODELS)
+    # Manual probe: the acoustic chain stage by stage against reference dumps (docs/models/gigaedge_tts.md).
+    add_engine_test_target(gigaedge_tts_acoustic_parity_probe tests/gigaedge_tts/acoustic_parity_probe.cpp)
+    # Manual probe: the text stage (normalized, stressed, plain and marked text) of every line of a file.
+    add_engine_test_target(gigaedge_tts_frontend_probe tests/gigaedge_tts/frontend_probe.cpp)
+endif()
+
+# yingmusic_singer_plus
+if (yingmusic_singer_plus IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_executable(yingmusic_singer_plus_components
+        tests/yingmusic_singer_plus/components.cpp app/cli/args.cpp)
+    target_link_libraries(yingmusic_singer_plus_components PRIVATE engine_runtime ggml)
+    target_include_directories(yingmusic_singer_plus_components PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 endif()

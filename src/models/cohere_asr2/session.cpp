@@ -1,0 +1,327 @@
+#include "engine/models/cohere_asr2/model.h"
+#include "engine/framework/audio/chunking.h"
+#include "engine/framework/assets/bundled_assets.h"
+#include "engine/framework/audio/conversion.h"
+#include "engine/framework/debug/profiler.h"
+#include "engine/framework/io/text.h"
+#include "engine/framework/runtime/options.h"
+#include "engine/framework/runtime/registry.h"
+#include "engine/framework/runtime/session_base.h"
+#include "engine/framework/runtime/streaming_asr_session.h"
+#include "engine/framework/runtime/spec_backed_model.h"
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
+
+namespace engine::models::cohere_asr2 {
+namespace {
+class Session final : public runtime::RuntimeSessionBase, public runtime::IOfflineVoiceTaskSession, public runtime::StreamingAsrSessionBase {
+public:
+    Session(const runtime::TaskSpec & task, const runtime::SessionOptions & options,
+        std::shared_ptr<const Assets> assets, std::shared_ptr<const model_spec::ModelContract> contract)
+        : RuntimeSessionBase(options), task_(task.task), mode_(task.mode), assets_(std::move(assets)), contract_(std::move(contract)) {
+        runtime::validate_spec_backed_session_options(options, *contract_, "cohere_asr2", "Cohere Transcribe 2.0");
+        if ((task.task != runtime::VoiceTaskKind::Asr && task.task != runtime::VoiceTaskKind::Alignment) ||
+            (task.mode != runtime::RunMode::Offline && task.mode != runtime::RunMode::Streaming) ||
+            (task.task == runtime::VoiceTaskKind::Alignment && task.mode != runtime::RunMode::Offline))
+            throw std::runtime_error("Cohere Transcribe 2.0 supports offline or streaming ASR and offline forced alignment");
+        weights_ = load_weights(*assets_, execution_context());
+        pipeline_ = std::make_unique<Pipeline>(*assets_, *weights_, execution_context());
+    }
+    std::string family() const override { return "cohere_asr2"; }
+    runtime::VoiceTaskKind task_kind() const override { return task_; }
+    runtime::RunMode run_mode() const override { return mode_; }
+    runtime::StreamingPolicy streaming_policy() const override {
+        runtime::StreamingPolicy policy;
+        policy.input = runtime::StreamingInputKind::AudioChunks;
+        policy.preferred_audio_chunk_seconds = 0.02;
+        return policy;
+    }
+    void prepare(const runtime::SessionPreparationRequest & request) override {
+        runtime::validate_spec_backed_request_options(request.options, *contract_, "Cohere Transcribe 2.0");
+        mark_prepared();
+    }
+    runtime::TaskResult run(const runtime::TaskRequest & request) override {
+        const auto start = std::chrono::steady_clock::now();
+        require_prepared("Cohere Transcribe 2.0 run");
+        runtime::validate_spec_backed_request_options(request.options, *contract_, "Cohere Transcribe 2.0");
+        if (!request.audio_input) throw std::runtime_error("Cohere Transcribe 2.0 requires audio input");
+        const bool forced = task_ == runtime::VoiceTaskKind::Alignment;
+        if (forced && (!request.text_input || request.text_input->text.empty()))
+            throw std::runtime_error("Cohere forced alignment requires transcript text");
+        const bool timestamps = forced || runtime::parse_bool_option(
+            runtime::find_option(request.options, {"return_timestamps"}).value_or("false"), "return_timestamps");
+        if (timestamps && !alignment_) alignment_ = std::make_unique<AlignmentProcessor>(*assets_);
+        const auto language = runtime::find_option(request.options, {"language"}).value_or(
+            forced ? request.text_input->language : "");
+        const auto & supported_languages = contract_->capabilities.languages;
+        if (!language.empty() && language != "auto" &&
+            std::find(supported_languages.begin(), supported_languages.end(), language) == supported_languages.end())
+            throw std::runtime_error("Unsupported Cohere Transcribe 2.0 language: " + language);
+        const auto mode = runtime::find_option(request.options, {"transcript_mode"}).value_or("verbatim");
+        const auto prompt = assets_->prompt(language, mode);
+        const auto & source = *request.audio_input;
+        const auto mono = audio::convert_interleaved_audio_to_mono_linear_resampled(source.samples, source.sample_rate, source.channels, 16000);
+        const auto chunk_mode = audio::parse_audio_chunk_mode(request.options);
+        const float seconds = audio::parse_audio_chunk_seconds_override(request.options).value_or(35.0f);
+        const int64_t chunk_samples = static_cast<int64_t>(seconds * 16000);
+        std::vector<runtime::TimeSpan> chunks;
+        if (chunk_mode == audio::AudioChunkMode::Auto || chunk_mode == audio::AudioChunkMode::QuietEnergy)
+            chunks = audio::plan_quiet_energy_audio_chunks(mono, {chunk_samples, std::min<int64_t>(80000, chunk_samples / 2), 1600});
+        else if (chunk_mode == audio::AudioChunkMode::Vad)
+            chunks = audio::plan_vad_audio_chunks(runtime::AudioBuffer{16000, 1, mono}, vad_session(),
+                {chunk_samples, 8000, 4000});
+        else if (chunk_mode == audio::AudioChunkMode::Fixed || chunk_mode == audio::AudioChunkMode::None) {
+            const int64_t size = chunk_mode == audio::AudioChunkMode::None ? static_cast<int64_t>(mono.size()) : chunk_samples;
+            for (const auto & c : audio::plan_audio_chunks(static_cast<int64_t>(mono.size()), {size, size}))
+                chunks.push_back({c.copy_start_sample, c.copy_start_sample + c.valid_samples});
+        } else throw std::runtime_error("Cohere Transcribe 2.0 supports auto, quiet_energy, vad, fixed and none audio chunking");
+        if (chunks.size() > 1 && chunks.back().end_sample - chunks.back().start_sample < 320) {
+            auto & tail = chunks.back();
+            auto & previous = chunks[chunks.size() - 2];
+            const int64_t transfer = 320 - (tail.end_sample - tail.start_sample);
+            if (previous.end_sample - previous.start_sample - transfer < 320)
+                throw std::runtime_error("Cohere Transcribe 2.0 chunks must contain at least 20 ms of audio");
+            tail.start_sample -= transfer;
+            previous.end_sample -= transfer;
+        }
+        const auto num_beams = runtime::parse_i64_option(request.options, {"num_beams"}).value_or(1);
+        const auto length_penalty = runtime::parse_finite_float_option(request.options, {"length_penalty"}).value_or(1.0f);
+        const auto max_tokens = runtime::parse_i64_option(request.options, {"max_tokens"}).value_or(512);
+        runtime::TaskResult result;
+        result.text_output = runtime::Transcript{"", language == "auto" ? "" : language};
+        std::vector<AlignmentLogits> alignment_chunks;
+        std::vector<int64_t> mel_chunk_starts;
+        int64_t mel_samples = 0;
+        for (const auto & chunk : chunks) {
+            mel_chunk_starts.push_back(mel_samples);
+            mel_samples += (chunk.end_sample - chunk.start_sample) / 160 * 160;
+        }
+        const auto source_position = [&](int64_t sample) {
+            if (forced) {
+                const size_t index = static_cast<size_t>(std::upper_bound(mel_chunk_starts.begin(), mel_chunk_starts.end(), sample) - mel_chunk_starts.begin() - 1);
+                sample += chunks[index].start_sample - mel_chunk_starts[index];
+            }
+            return std::min<int64_t>(source.samples.size() / source.channels,
+                std::llround(static_cast<double>(sample) * source.sample_rate / 16000));
+        };
+        std::string alignment_error;
+        io::json::Value::Array unaligned_words;
+        const auto append_words = [&](AlignedWords aligned, int64_t offset) {
+            if (!aligned.error.empty()) {
+                debug::log_message(debug::LogLevel::Warning, "cohere_asr2.alignment", aligned.error);
+                if (!alignment_error.empty()) alignment_error += "; ";
+                alignment_error += aligned.error;
+            }
+            for (const auto & word : aligned.unaligned) {
+                unaligned_words.push_back(io::json::Value::make_object({
+                    {"text", io::json::Value::make_string(word)},
+                    {"index", io::json::Value::make_number(static_cast<double>(result.word_timestamps.size() + aligned.words.size() + unaligned_words.size()))}}));
+            }
+            for (auto & word : aligned.words) {
+                word.span.start_sample = source_position(word.span.start_sample + offset);
+                word.span.end_sample = source_position(word.span.end_sample + offset);
+                result.word_timestamps.push_back(std::move(word));
+            }
+        };
+        for (const auto & chunk : chunks) {
+            const std::vector<float> samples(mono.begin() + chunk.start_sample, mono.begin() + chunk.end_sample);
+            if (forced) {
+                alignment_chunks.push_back(pipeline_->alignment_logits(samples));
+                continue;
+            }
+            AlignmentLogits alignment_logits;
+            const auto ids = pipeline_->transcribe(samples, prompt, max_tokens, timestamps ? &alignment_logits : nullptr, num_beams, length_penalty);
+            std::vector<int32_t> text_ids;
+            const auto & vocab = assets_->tokenizer->id_to_token();
+            std::string chunk_language = language;
+            for (auto id : ids) {
+                const auto & piece = vocab.at(static_cast<size_t>(id));
+                if (piece.rfind("<|", 0) != 0) { text_ids.push_back(id); continue; }
+                if ((language.empty() || language == "auto") && piece.size() >= 4) {
+                    const auto code = piece.substr(2, piece.size() - 4);
+                    const auto & supported = contract_->capabilities.languages;
+                    if (std::find(supported.begin(), supported.end(), code) != supported.end()) {
+                        chunk_language = code;
+                        if (result.text_output->language.empty()) result.text_output->language = code;
+                    }
+                }
+            }
+            const auto text = io::trim_ascii_whitespace(assets_->tokenizer->decode_ids(text_ids));
+            if (!result.text_output->text.empty() && !text.empty() && chunk_language != "zh" && chunk_language != "ja") result.text_output->text += ' ';
+            result.text_output->text += text;
+            if (timestamps) {
+                alignment_chunks.clear();
+                alignment_chunks.push_back(std::move(alignment_logits));
+                append_words(alignment_->align(text, chunk_language, alignment_chunks), chunk.start_sample);
+            }
+        }
+        if (forced) {
+            result.text_output = runtime::Transcript{request.text_input->text, language};
+            append_words(alignment_->align(request.text_input->text, language, alignment_chunks), 0);
+        }
+        if (!alignment_error.empty()) {
+            result.custom_schema_output = runtime::CustomSchemaOutput{"cohere_asr2.alignment.v1", io::json::Value::make_object({
+                {"alignment_error", io::json::Value::make_string(alignment_error)},
+                {"unaligned_words", io::json::Value::make_array(std::move(unaligned_words))}})};
+        }
+        debug::timing_log_scalar("session.wall_ms", debug::elapsed_ms(start));
+        return result;
+    }
+private:
+    runtime::IOfflineVoiceTaskSession & vad_session() {
+        if (!vad_session_) {
+            runtime::ModelLoadRequest load;
+            const auto path = runtime::find_option(options().options, {"cohere_asr2.vad_model_path"});
+            load.model_path = path ? std::filesystem::path(*path) : assets::resolve_bundled_asset(
+                std::filesystem::path("assets") / "framework" / "models" / "silero_vad");
+            vad_model_ = runtime::load_vad_model(load);
+            auto session = vad_model_->create_task_session(
+                {runtime::VoiceTaskKind::Vad, runtime::RunMode::Offline}, {options().backend, {}});
+            auto * offline = dynamic_cast<runtime::IOfflineVoiceTaskSession *>(session.get());
+            if (!offline) throw std::runtime_error("Cohere VAD chunking requires an offline VAD session");
+            session.release();
+            vad_session_.reset(offline);
+        }
+        return *vad_session_;
+    }
+    void begin_stream(const runtime::TaskRequest & request) override {
+        require_prepared("Cohere Transcribe 2.0 start_stream");
+        runtime::validate_spec_backed_request_options(request.options, *contract_, "Cohere Transcribe 2.0");
+        stream_request_.options = request.options;
+        const auto chunk_mode = audio::parse_audio_chunk_mode(request.options);
+        if (chunk_mode == audio::AudioChunkMode::None)
+            throw std::runtime_error("Cohere live ASR requires audio chunking; use auto, quiet_energy, vad or fixed");
+        stream_seconds_ = audio::parse_audio_chunk_seconds_override(request.options).value_or(35.0f);
+    }
+    void reset_stream_state() override {
+        stream_request_ = {};
+        stream_audio_ = {};
+        stream_offset_ = 0;
+        committed_word_count_ = 0;
+        stream_alignment_error_.clear();
+        stream_unaligned_words_.clear();
+    }
+    void consume_audio(const runtime::AudioChunk & chunk) override {
+        if (chunk.sample_rate <= 0 || chunk.channels <= 0 || chunk.samples.size() % chunk.channels != 0)
+            throw std::runtime_error("Cohere live ASR requires valid interleaved audio");
+        if (stream_audio_.sample_rate == 0) {
+            stream_audio_.sample_rate = chunk.sample_rate;
+            stream_audio_.channels = chunk.channels;
+        } else if (stream_audio_.sample_rate != chunk.sample_rate || stream_audio_.channels != chunk.channels) {
+            throw std::runtime_error("Cohere live ASR audio format must remain constant within a stream");
+        }
+        stream_audio_.samples.insert(stream_audio_.samples.end(), chunk.samples.begin(), chunk.samples.end());
+        drain_stream(false);
+    }
+    void complete_stream(runtime::TaskResult & result) override {
+        drain_stream(true);
+        if (!stream_alignment_error_.empty())
+            result.custom_schema_output = runtime::CustomSchemaOutput{"cohere_asr2.alignment.v1", io::json::Value::make_object({
+                {"alignment_error", io::json::Value::make_string(stream_alignment_error_)},
+                {"unaligned_words", io::json::Value::make_array(stream_unaligned_words_)}})};
+    }
+    void drain_stream(bool final) {
+        if (stream_audio_.sample_rate == 0) return;
+        const auto rate = stream_audio_.sample_rate;
+        const auto channels = stream_audio_.channels;
+        const int64_t limit = std::llround(stream_seconds_ * rate);
+        const int64_t minimum = (rate + 49) / 50;
+        while (!stream_audio_.samples.empty()) {
+            const int64_t frames = stream_audio_.samples.size() / channels;
+            // Retain 20 ms so finalization never creates an undecodable short tail.
+            if (!final && frames < limit + minimum) return;
+            int64_t count = std::min(limit, frames);
+            if (frames > count && frames - count < minimum) count = frames - minimum;
+            if (count < minimum)
+                throw std::runtime_error("Cohere live ASR requires at least 20 ms of audio");
+            const auto chunk_mode = audio::parse_audio_chunk_mode(stream_request_.options);
+            if (frames > limit && (chunk_mode == audio::AudioChunkMode::Auto || chunk_mode == audio::AudioChunkMode::QuietEnergy)) {
+                const auto mono = audio::convert_interleaved_audio_to_mono_linear_resampled(
+                    std::vector<float>(stream_audio_.samples.begin(), stream_audio_.samples.begin() + (count + minimum) * channels), rate, channels, 16000);
+                const int64_t size = static_cast<int64_t>(stream_seconds_ * 16000);
+                const auto plan = audio::plan_quiet_energy_audio_chunks(mono,
+                    {size, std::min<int64_t>(80000, size / 2), 1600});
+                count = std::llround(static_cast<double>(plan.front().end_sample) * rate / 16000);
+            }
+            if (chunk_mode == audio::AudioChunkMode::Vad) {
+                const auto mono = audio::convert_interleaved_audio_to_mono_linear_resampled(
+                    std::vector<float>(stream_audio_.samples.begin(), stream_audio_.samples.begin() + count * channels), rate, channels, 16000);
+                const auto spans = audio::plan_vad_audio_chunks(runtime::AudioBuffer{16000, 1, mono},
+                    vad_session(), {static_cast<int64_t>(mono.size()), 8000, 4000});
+                if (spans.empty()) {
+                    stream_offset_ += count;
+                    stream_audio_.samples.erase(stream_audio_.samples.begin(), stream_audio_.samples.begin() + count * channels);
+                    continue;
+                }
+                // Preserve the prefix: this window may start halfway through speech.
+                count = std::llround(static_cast<double>(spans.front().end_sample) * rate / 16000);
+            }
+            // Model/source sample-clock round trips can overshoot by one source frame.
+            // Bound the final cut before enforcing the minimum remainder.
+            count = std::min<int64_t>({count, frames, limit});
+            if (frames > count && frames - count < minimum)
+                count = frames <= limit ? frames : frames - minimum;
+            auto request = stream_request_;
+            request.options["audio_chunk_mode"] = "none";
+            request.audio_input = audio::slice_audio_buffer(stream_audio_, {0, count});
+            auto decoded = run(request);
+            if (decoded.custom_schema_output) {
+                const auto & data = decoded.custom_schema_output->data;
+                if (!stream_alignment_error_.empty()) stream_alignment_error_ += "; ";
+                stream_alignment_error_ += data.require("alignment_error").as_string();
+                const auto & unaligned = data.require("unaligned_words").as_array();
+                const auto index_offset = committed_word_count_ + stream_unaligned_words_.size();
+                for (const auto & word : unaligned) {
+                    auto entry = word.as_object();
+                    entry["index"] = io::json::Value::make_number(word.require("index").as_i64() + index_offset);
+                    stream_unaligned_words_.push_back(io::json::Value::make_object(std::move(entry)));
+                }
+            }
+            auto segment = std::move(*decoded.text_output);
+            const auto & previous = committed_transcript();
+            if (!previous.text.empty() && !segment.text.empty() && segment.language != "zh" && segment.language != "ja")
+                segment.text.insert(segment.text.begin(), ' ');
+            for (auto & word : decoded.word_timestamps) {
+                word.span.start_sample += stream_offset_;
+                word.span.end_sample += stream_offset_;
+            }
+            committed_word_count_ += decoded.word_timestamps.size();
+            append_transcript(std::move(segment), std::move(decoded.word_timestamps));
+            stream_offset_ += count;
+            stream_audio_.samples.erase(stream_audio_.samples.begin(), stream_audio_.samples.begin() + count * channels);
+        }
+    }
+    runtime::VoiceTaskKind task_;
+    runtime::RunMode mode_;
+    runtime::TaskRequest stream_request_;
+    runtime::AudioBuffer stream_audio_;
+    int64_t stream_offset_ = 0;
+    size_t committed_word_count_ = 0;
+    float stream_seconds_ = 35;
+    std::string stream_alignment_error_;
+    io::json::Value::Array stream_unaligned_words_;
+    std::unique_ptr<runtime::ILoadedVoiceModel> vad_model_;
+    std::unique_ptr<runtime::IOfflineVoiceTaskSession> vad_session_;
+    std::unique_ptr<AlignmentProcessor> alignment_;
+    std::shared_ptr<const Assets> assets_;
+    std::shared_ptr<const model_spec::ModelContract> contract_;
+    std::unique_ptr<Weights> weights_;
+    std::unique_ptr<Pipeline> pipeline_;
+};
+}  // namespace
+std::shared_ptr<runtime::IVoiceModelLoader> make_cohere_asr2_loader() {
+    runtime::SpecBackedVoiceModelConfig<Assets> config;
+    config.family = "cohere_asr2";
+    config.load_assets = load_assets;
+    config.refine_capabilities = [](const Assets &, runtime::CapabilitySet & capabilities) {
+        for (auto & task : capabilities.supported_tasks)
+            if (task.task == runtime::VoiceTaskKind::Alignment) task.modes = {runtime::RunMode::Offline};
+    };
+    config.create_session = [](const runtime::TaskSpec & task, const runtime::SessionOptions & options,
+        std::shared_ptr<const Assets> a, std::shared_ptr<const model_spec::ModelContract> contract) {
+        return std::make_unique<Session>(task, options, std::move(a), std::move(contract));
+    };
+    return runtime::make_spec_backed_voice_loader(std::move(config));
+}
+}  // namespace engine::models::cohere_asr2

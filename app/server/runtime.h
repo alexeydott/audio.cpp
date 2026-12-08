@@ -2,6 +2,7 @@
 
 #include "busy_guard.h"
 #include "config.h"
+#include "cors.h"
 #include "frontend.h"
 #include "http.h"
 #include "server_protocol.h"
@@ -196,14 +197,15 @@ private:
     HttpResponse run_transcription_stream(
         LoadedModel & model,
         const engine::runtime::TaskRequest & request,
-        std::optional<int> busy_timeout_ms = std::nullopt);
+        std::optional<int> busy_timeout_ms = std::nullopt,
+        bool detail = false);
     HttpResponse handle_alignment(const HttpRequest & request);
     HttpResponse handle_alignment_multipart(const std::string & body_text, const std::string & boundary);
     HttpResponse run_alignment(
         LoadedModel & model,
         const engine::runtime::TaskRequest & request,
         std::optional<int> busy_timeout_ms = std::nullopt);
-    HttpResponse handle_transcription_live(const HttpRequest & request);
+    HttpResponse handle_transcription_live(const HttpRequest & request, bool detail = false);
     HttpResponse handle_generic_run(const std::string & body_text);
     HttpResponse handle_generic_batch(const std::string & body_text);
     HttpResponse handle_generic_stream(const std::string & body_text);
@@ -221,8 +223,10 @@ private:
     void unload_idle_models();
     std::string models_json(bool include_session_options = false, bool include_params = false) const;
     std::string get_allowed_origin(const HttpRequest & request) const;
+    bool cors_enabled() const noexcept;
 
     ServerConfig config_;
+    CorsOriginPolicy cors_policy_;
     std::filesystem::path request_base_;
     std::vector<std::unique_ptr<LoadedModel>> models_;
     std::unordered_map<std::string, size_t> model_index_;
