@@ -139,7 +139,7 @@ curl -N http://127.0.0.1:8080/v1/audio/speech \
   }'
 ```
 
-The SSE stream emits `speech.audio.delta` events with base64 PCM chunks, then `speech.audio.done`, then `data: [DONE]`. VoxCPM2 streaming requires `retry_badcase=false` because retrying a completed bad case is an offline-only behavior. Set `"stream_format": "audio"` with `"response_format": "pcm"` to receive raw PCM bytes over chunked transfer encoding instead.
+The SSE stream emits `speech.audio.delta` events with base64 PCM chunks, then `speech.audio.done`, then `data: [DONE]`. When the model names the piece an event carries, the event has an extra `"chunk":"<name>"` field next to `audio` (for Audio8 TTS `chunk_<i>` per text chunk, or `chunk_<i>_<j>` with `stream_chunk_frames`); events of models that name nothing have no `chunk` field, and clients that do not know it can ignore it. VoxCPM2 streaming requires `retry_badcase=false` because retrying a completed bad case is an offline-only behavior. Set `"stream_format": "audio"` with `"response_format": "pcm"` to receive raw PCM bytes over chunked transfer encoding instead.
 
 Some versions of the optional `mp3_encode` frontend reject `response_format=pcm`
 before the core handler. If this example returns that frontend error, use a

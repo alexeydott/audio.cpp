@@ -32,6 +32,9 @@ std::string model_request_params_json(
     const std::optional<std::filesystem::path> &model_spec_override,
     const std::filesystem::path &model_path);
 std::string json_quote(std::string_view value);
+// The `speech.audio.delta` SSE payload; `chunk` carries the producing session's name for the piece and is left
+// out when the session gave none.
+std::string speech_audio_delta_json(std::string_view pcm_base64, std::string_view chunk_name);
 std::filesystem::path resolve_path(const std::filesystem::path &base,
                                    const std::filesystem::path &path);
 std::optional<std::string>

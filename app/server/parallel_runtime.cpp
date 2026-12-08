@@ -1063,20 +1063,16 @@ HttpResponse ParallelServerState::handle_speech_stream(
             *model_ptr,
             request,
             [&](const engine::runtime::StreamEvent & event) {
-                std::vector<engine::runtime::AudioBuffer> buffers;
+                std::vector<std::pair<std::string, engine::runtime::AudioBuffer>> buffers;
                 if (event.audio_output.has_value()) {
-                    buffers.push_back(*event.audio_output);
+                    buffers.emplace_back(std::string{}, *event.audio_output);
                 }
                 for (const auto & named : event.named_audio_outputs) {
-                    buffers.push_back(named.audio);
+                    buffers.emplace_back(named.id, named.audio);
                 }
-                for (const auto & audio : buffers) {
+                for (const auto & [chunk_name, audio] : buffers) {
                     const auto pcm = encode_pcm16_samples(audio);
-                    write_sse(
-                        writer,
-                        "{\"type\":\"speech.audio.delta\",\"audio\":" +
-                            json_quote(base64_encode(pcm)) +
-                            "}");
+                    write_sse(writer, speech_audio_delta_json(base64_encode(pcm), chunk_name));
                     wrote_audio = true;
                 }
             },
@@ -1343,11 +1339,7 @@ HttpResponse ParallelServerState::handle_speech_live(const HttpRequest & request
                             first_audio_ms = elapsed_ms(request_started);
                         }
                         const auto pcm = encode_pcm16_samples(named.audio);
-                        write_sse(
-                            writer,
-                            "{\"type\":\"speech.audio.delta\",\"audio\":" +
-                                json_quote(base64_encode(pcm)) +
-                                "}");
+                        write_sse(writer, speech_audio_delta_json(base64_encode(pcm), named.id));
                         wrote_audio = true;
                     }
                 },

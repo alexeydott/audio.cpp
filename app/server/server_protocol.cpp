@@ -364,6 +364,15 @@ std::string json_quote(std::string_view value) {
   return engine::io::json::stringify_string(value);
 }
 
+std::string speech_audio_delta_json(std::string_view pcm_base64, std::string_view chunk_name) {
+  std::string payload = "{\"type\":\"speech.audio.delta\",\"audio\":" + json_quote(pcm_base64);
+  if (!chunk_name.empty()) {
+    payload += ",\"chunk\":" + json_quote(chunk_name);
+  }
+  payload += "}";
+  return payload;
+}
+
 std::filesystem::path resolve_path(const std::filesystem::path &base,
                                    const std::filesystem::path &path) {
   return path.is_absolute() ? path : base / path;
