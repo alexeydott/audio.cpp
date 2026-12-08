@@ -10,6 +10,8 @@
 #include "engine/framework/runtime/model.h"
 #include "engine/framework/tokenizers/sentencepiece.h"
 
+#include <optional>
+
 namespace engine::models::gigaam_asr {
 
 struct GigaAMHead {
@@ -35,6 +37,15 @@ struct GigaAMAssets {
     std::vector<std::string> languages;  // Recognition languages, excluding the automatic slot 0.
     std::string default_language;
     std::vector<float> language_embeddings;
+    // A transcribe.cpp GGUF keeps the Zapformer scalars as metadata, bakes the OrthogonalLinear scale into proj and
+    // proj_out, splits the first fusion projection into its encoder and language halves and sums the LSTM biases.
+    struct TranscribeCppScales {
+        std::vector<float> stack_input;
+        std::vector<std::vector<float>> stack_residual;
+        float out_scale = 1.0f;
+        float out_eps = 0.0f;
+    };
+    std::optional<TranscribeCppScales> transcribe_cpp;
     // Streaming contexts from config "streaming.contexts", with the encoder's attention window per chunk.
     struct StreamContext {
         int64_t future_context_ms = 0;
@@ -60,6 +71,8 @@ struct GigaAMWeights {
 };
 
 std::shared_ptr<const GigaAMAssets> load_gigaam_assets(const std::filesystem::path & path);
+// A GigaAM GGUF written by transcribe.cpp (config under stt.gigaam.*), read in place of a package.
+bool is_transcribe_cpp_file(const std::filesystem::path & path);
 std::unique_ptr<GigaAMWeights> load_gigaam_weights(
     const GigaAMAssets & assets, core::ExecutionContext & execution, assets::TensorStorageType type, size_t head = 0);
 

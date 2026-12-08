@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -100,6 +101,74 @@ void cache_processor_for_pieces(const std::vector<SentencePiecePiece> & pieces, 
     processor_cache()[fingerprint] = std::move(processor);
 }
 
+void put_varint(std::string & out, uint64_t value) {
+    while (value >= 0x80U) {
+        out.push_back(static_cast<char>((value & 0x7FU) | 0x80U));
+        value >>= 7U;
+    }
+    out.push_back(static_cast<char>(value));
+}
+
+void put_key(std::string & out, uint32_t field, uint32_t wire) {
+    put_varint(out, (static_cast<uint64_t>(field) << 3U) | wire);
+}
+
+void put_int(std::string & out, uint32_t field, int64_t value) {
+    put_key(out, field, 0);
+    put_varint(out, static_cast<uint64_t>(value));
+}
+
+void put_bytes(std::string & out, uint32_t field, const std::string & value) {
+    put_key(out, field, 2);
+    put_varint(out, value.size());
+    out += value;
+}
+
+void put_float(std::string & out, uint32_t field, float value) {
+    put_key(out, field, 5);
+    uint32_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    for (int i = 0; i < 4; ++i) out.push_back(static_cast<char>((bits >> (8 * i)) & 0xFFU));
+}
+
+// sentencepiece_model.proto: ModelProto{pieces=1, trainer_spec=2, normalizer_spec=3},
+// SentencePiece{piece=1, score=2, type=3}, TrainerSpec{model_type=3, unk_id=40, bos_id=41, eos_id=42, pad_id=43},
+// NormalizerSpec{name=1, add_dummy_prefix=3, remove_extra_whitespaces=4, escape_whitespaces=5}.
+std::string serialize_model_proto(const std::vector<SentencePiecePiece> & pieces, SentencePieceModelType type) {
+    std::string model;
+    int unknown = -1;
+    for (size_t i = 0; i < pieces.size(); ++i) {
+        const auto & piece = pieces[i];
+        if (piece.id != static_cast<int>(i)) {
+            throw std::runtime_error("SentencePiece pieces must be numbered 0..n-1 in order");
+        }
+        if (piece.type == SentencePieceType::Unknown) {
+            if (unknown >= 0) throw std::runtime_error("SentencePiece pieces have more than one unknown piece");
+            unknown = piece.id;
+        }
+        std::string entry;
+        put_bytes(entry, 1, piece.text);
+        put_float(entry, 2, piece.score);
+        put_int(entry, 3, static_cast<int64_t>(piece.type));
+        put_bytes(model, 1, entry);
+    }
+    if (unknown < 0) throw std::runtime_error("SentencePiece pieces have no unknown piece");
+    std::string trainer;
+    put_int(trainer, 3, static_cast<int64_t>(type));
+    put_int(trainer, 40, unknown);
+    put_int(trainer, 41, -1);
+    put_int(trainer, 42, -1);
+    put_int(trainer, 43, -1);
+    put_bytes(model, 2, trainer);
+    std::string normalizer;
+    put_bytes(normalizer, 1, "identity");
+    put_int(normalizer, 3, 1);
+    put_int(normalizer, 4, 0);
+    put_int(normalizer, 5, 1);
+    put_bytes(model, 3, normalizer);
+    return model;
+}
+
 }  // namespace
 
 std::vector<SentencePiecePiece> load_sentencepiece_model(const std::filesystem::path & model_path) {
@@ -107,6 +176,13 @@ std::vector<SentencePiecePiece> load_sentencepiece_model(const std::filesystem::
     auto pieces = extract_pieces(*processor);
     cache_processor_for_pieces(pieces, std::move(processor));
     return pieces;
+}
+
+void load_sentencepiece_pieces(const std::vector<SentencePiecePiece> & pieces, SentencePieceModelType type) {
+    auto processor = std::make_shared<sentencepiece::SentencePieceProcessor>();
+    require_status(processor->LoadFromSerializedProto(serialize_model_proto(pieces, type)),
+        "failed to build a SentencePiece model from its pieces");
+    cache_processor_for_pieces(pieces, std::move(processor));
 }
 
 std::vector<int32_t> tokenize_sentencepiece(

@@ -42,10 +42,17 @@ void load_zapformer_weights(GigaAMWeights & out, const GigaAMAssets & assets, co
         ZapformerStackWeights stack;
         stack.proj = binding::linear_from_named_source(store, source, p + ".proj.weight", std::nullopt, type);
         stack.proj_t = binding::linear_from_named_source(store, source, p + ".proj.weight_t", std::nullopt, type);
-        const int64_t input = z.embed_dim * c.downsampling;
-        stack.proj_scale = 1.0f / (std::sqrt(static_cast<float>(input)) * 0.3f);
-        stack.input_scale = scalar(source, p + ".input_scale");
-        stack.residual_scales = source.require_f32(p + ".residual_scales", {c.layers + 1});
+        if (assets.transcribe_cpp) {
+            const auto & scales = *assets.transcribe_cpp;
+            stack.proj_scale = 1.0f;
+            stack.input_scale = scales.stack_input.at(s);
+            stack.residual_scales = scales.stack_residual.at(s);
+        } else {
+            const int64_t input = z.embed_dim * c.downsampling;
+            stack.proj_scale = 1.0f / (std::sqrt(static_cast<float>(input)) * 0.3f);
+            stack.input_scale = scalar(source, p + ".input_scale");
+            stack.residual_scales = source.require_f32(p + ".residual_scales", {c.layers + 1});
+        }
         for (int64_t i = 0; i < c.layers; ++i, ++layer_index) {
             const auto l = p + ".layers." + std::to_string(i);
             ZapformerLayerWeights layer;
@@ -73,16 +80,33 @@ void load_zapformer_weights(GigaAMWeights & out, const GigaAMAssets & assets, co
         }
         w.stacks.push_back(std::move(stack));
     }
-    w.out_scale = scalar(source, "encoder.encoder.out_norm.scale");
-    w.out_eps = scalar(source, "encoder.encoder.out_norm.eps");
+    if (assets.transcribe_cpp) {
+        w.out_scale = assets.transcribe_cpp->out_scale;
+        w.out_eps = assets.transcribe_cpp->out_eps;
+    } else {
+        w.out_scale = scalar(source, "encoder.encoder.out_norm.scale");
+        w.out_eps = scalar(source, "encoder.encoder.out_norm.eps");
+    }
     if (z.fusion_hidden > 0) {
         w.language_fusion_in = linear("language_fusion.kernel.0");
         w.language_fusion_out = linear("language_fusion.kernel.3");
+        if (source.has_tensor("language_fusion.kernel.0.language.weight")) {
+            w.language_fusion_language = binding::linear_from_named_source(store, source,
+                "language_fusion.kernel.0.language.weight", std::nullopt, type);
+        }
     }
 
     const auto h = "heads." + head.name;
-    out.predictor = binding::lstm_cell_from_source(store, source, h + ".decoder.lstm", 0,
-        head.predictor_hidden, head.predictor_hidden, type);
+    const auto H = head.predictor_hidden;
+    const auto lstm = h + ".decoder.lstm";
+    out.predictor = {
+        store.load_tensor(source, lstm + ".weight_ih_l0", type, {4 * H, H}),
+        store.load_tensor(source, lstm + ".weight_hh_l0", type, {4 * H, H}),
+        store.load_f32_tensor(source, lstm + ".bias_ih_l0", {4 * H}),
+        source.has_tensor(lstm + ".bias_hh_l0")
+            ? store.load_f32_tensor(source, lstm + ".bias_hh_l0", {4 * H})
+            : store.make_f32(core::TensorShape::from_dims({4 * H}), std::vector<float>(static_cast<size_t>(4 * H), 0.0f)),
+    };
     out.embedding = store.load_tensor(source, h + ".decoder.embed.weight", type,
         {head.classes, head.predictor_hidden});
     out.joint_encoder = linear(h + ".joint.enc");

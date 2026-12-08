@@ -59,6 +59,8 @@ struct ZapformerWeights {
     modules::Conv2dWeights convnext_depthwise, convnext_pointwise1, convnext_pointwise2;
     modules::LinearWeights out;
     modules::LinearWeights language_fusion_in, language_fusion_out;
+    // Language half of the first fusion projection when it is stored apart from the encoder half.
+    std::optional<modules::LinearWeights> language_fusion_language;
     std::vector<ZapformerStackWeights> stacks;
     float out_scale = 1.0f;
     float out_eps = 0.1f;

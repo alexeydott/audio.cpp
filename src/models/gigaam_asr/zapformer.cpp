@@ -83,11 +83,19 @@ TensorValue finish_encoder(core::ModuleBuildContext & ctx, const TensorValue & x
     if (config.fusion_hidden == 0) {
         return encoded;
     }
-    const auto shape = TensorShape::from_dims({1, x.shape.at(1), config.language_dim});
-    const auto row = core::reshape_tensor(ctx, language, TensorShape::from_dims({1, 1, config.language_dim}));
-    const auto repeated = RepeatModule({shape}).build(ctx, row);
-    auto fused = ConcatModule({2}).build(ctx, encoded, repeated);
-    fused = linear(ctx, fused, weights.language_fusion_in, width + config.language_dim, config.fusion_hidden);
+    TensorValue fused;
+    if (weights.language_fusion_language) {
+        const auto per_frame = linear(ctx, encoded, weights.language_fusion_in, width, config.fusion_hidden);
+        const auto per_language = linear(ctx, language, *weights.language_fusion_language, config.language_dim,
+            config.fusion_hidden);
+        fused = AddModule(false, true).build(ctx, per_frame, per_language);
+    } else {
+        const auto shape = TensorShape::from_dims({1, x.shape.at(1), config.language_dim});
+        const auto row = core::reshape_tensor(ctx, language, TensorShape::from_dims({1, 1, config.language_dim}));
+        const auto repeated = RepeatModule({shape}).build(ctx, row);
+        fused = ConcatModule({2}).build(ctx, encoded, repeated);
+        fused = linear(ctx, fused, weights.language_fusion_in, width + config.language_dim, config.fusion_hidden);
+    }
     fused = ReluModule().build(ctx, fused);
     fused = linear(ctx, fused, weights.language_fusion_out, config.fusion_hidden, width);
     return AddModule().build(ctx, encoded, fused);

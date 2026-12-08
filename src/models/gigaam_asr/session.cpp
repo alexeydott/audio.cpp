@@ -594,6 +594,7 @@ std::shared_ptr<runtime::IVoiceModelLoader> make_gigaam_asr_loader() {
     runtime::SpecBackedVoiceModelConfig<GigaAMAssets> config;
     config.family = "gigaam_asr";
     config.load_assets = load_gigaam_assets;
+    config.reads_file = is_transcribe_cpp_file;
     config.refine_capabilities = [](const GigaAMAssets & assets, runtime::CapabilitySet & capabilities) {
         capabilities.languages = assets.languages;
     };

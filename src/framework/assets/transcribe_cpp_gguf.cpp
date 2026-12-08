@@ -54,10 +54,11 @@ std::optional<std::string> rename(const std::string & name, const NameRules & mo
     return std::nullopt;
 }
 
-bool is_file(const std::filesystem::path & path, const char * head_kind) {
+bool is_file(const std::filesystem::path & path, const char * head_kind, const char * family) {
     if (!std::filesystem::is_regular_file(path) || path.extension() != ".gguf") return false;
     const GgufMetadata metadata(path);
-    return metadata.has("stt.parakeet.head_kind") && metadata.require_string("stt.parakeet.head_kind") == head_kind;
+    const auto key = std::string("stt.") + family + ".head_kind";
+    return metadata.has(key.c_str()) && metadata.require_string(key.c_str()) == head_kind;
 }
 
 std::shared_ptr<const TensorSource> open_renamed(const std::filesystem::path & path, const NameRules & model_rules) {

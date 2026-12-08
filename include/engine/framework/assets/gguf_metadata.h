@@ -28,6 +28,7 @@ public:
     [[nodiscard]] std::optional<double> find_number(const char * key) const;
     [[nodiscard]] std::vector<int64_t> require_int_array(const char * key, bool allow_bool = false) const;
     [[nodiscard]] std::vector<std::string> require_string_array(const char * key) const;
+    [[nodiscard]] std::vector<float> require_f32_array(const char * key) const;
 
 private:
     [[nodiscard]] int64_t require_key(const char * key) const;

@@ -23,8 +23,8 @@ NameRules compile_rules(const std::vector<std::pair<const char *, const char *>>
 // The Hugging Face name of a tensor of the file: the model's own rules first, then the shared conformer naming.
 std::optional<std::string> rename(const std::string & name, const NameRules & model_rules);
 
-// A transcribe.cpp GGUF of this NeMo head kind (tdt, rnnt).
-bool is_file(const std::filesystem::path & path, const char * head_kind);
+// A transcribe.cpp GGUF of this architecture family (stt.<family>.head_kind) and head kind (tdt, rnnt).
+bool is_file(const std::filesystem::path & path, const char * head_kind, const char * family = "parakeet");
 
 // The file's tensors under their Hugging Face names; a tensor no rule names is an error, not skipped.
 std::shared_ptr<const TensorSource> open_renamed(const std::filesystem::path & path, const NameRules & model_rules);

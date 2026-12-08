@@ -134,4 +134,17 @@ std::vector<std::string> GgufMetadata::require_string_array(const char * key) co
     return values;
 }
 
+std::vector<float> GgufMetadata::require_f32_array(const char * key) const {
+    const auto id = require_key(key);
+    if (gguf_get_kv_type(context_.get(), id) != GGUF_TYPE_ARRAY || gguf_get_arr_type(context_.get(), id) != GGUF_TYPE_FLOAT32) {
+        fail(key, "is not a float32 array");
+    }
+    const auto * data = static_cast<const float *>(gguf_get_arr_data(context_.get(), id));
+    std::vector<float> values(data, data + gguf_get_arr_n(context_.get(), id));
+    for (const auto value : values) {
+        if (!std::isfinite(value)) { fail(key, "has a value that is not finite"); }
+    }
+    return values;
+}
+
 }  // namespace engine::assets
