@@ -127,7 +127,8 @@ public:
             const auto & span = chunks[index];
             const std::vector<float> samples(mono.begin() + span.start_sample, mono.begin() + span.end_sample);
             const auto frontend_start = std::chrono::steady_clock::now();
-            auto features = assets_->frontend->extract(samples, static_cast<size_t>(options().backend.threads));
+            // one thread: a chunk's mel is small work, and worker threads only wait for cores busy with other work
+            auto features = assets_->frontend->extract(samples, 1);
             return std::make_pair(std::move(features), debug::elapsed_ms(frontend_start));
         };
         std::future<std::pair<audio::AudioTensor, double>> pending;
