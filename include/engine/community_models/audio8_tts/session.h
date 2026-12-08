@@ -90,6 +90,8 @@ private:
     std::optional<std::string> stream_language_;
     runtime::AudioBuffer stream_merged_audio_;
     size_t stream_chunk_index_ = 0;
+    int64_t stream_chunk_frames_ = 0;
+    runtime::StreamEventCallback stream_sink_;
     std::chrono::steady_clock::time_point stream_wall_start_{};
     bool stream_started_ = false;
     bool stream_has_reference_ = false;

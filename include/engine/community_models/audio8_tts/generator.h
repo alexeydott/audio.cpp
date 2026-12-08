@@ -5,8 +5,10 @@
 #include "engine/community_models/audio8_tts/prompt_builder.h"
 #include "engine/community_models/audio8_tts/tokenizer_text.h"
 
+#include <functional>
 #include <memory>
 #include <optional>
+#include <vector>
 
 namespace engine::models::audio8_tts {
 
@@ -29,6 +31,18 @@ public:
         const std::vector<Audio8TtsCodes> & reference_codes,
         const std::optional<Audio8TtsConversationTurn> & previous_turn,
         bool mem_saver);
+
+    using AudioPieceCallback = std::function<void(runtime::AudioBuffer piece)>;
+    // Same generation as generate(), but hands the audio to on_audio in pieces of chunk_frames codec frames
+    // while the phrase is still being generated. The last generated frame of a phrase is the codec's terminal
+    // click and is never emitted. result.audio is the concatenation of the pieces; result.codes is complete.
+    Audio8TtsGenerationResult generate_frames(
+        const Audio8TtsRequest & request,
+        const std::vector<Audio8TtsCodes> & reference_codes,
+        const std::optional<Audio8TtsConversationTurn> & previous_turn,
+        bool mem_saver,
+        int64_t chunk_frames,
+        const AudioPieceCallback & on_audio);
 
 private:
     std::shared_ptr<const Audio8TtsAssets> assets_;

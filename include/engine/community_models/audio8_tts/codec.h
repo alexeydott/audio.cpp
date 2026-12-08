@@ -22,7 +22,9 @@ public:
     ~Audio8TtsCodecRuntime();
 
     Audio8TtsCodes encode_reference(const runtime::AudioBuffer & audio);
-    runtime::AudioBuffer decode(const Audio8TtsCodes & codes);
+    // min_graph_frames only sizes a graph that has to be (re)built; the graph computes its whole capacity,
+    // so a caller decoding growing prefixes passes a bucketed capacity to reuse one graph across calls.
+    runtime::AudioBuffer decode(const Audio8TtsCodes & codes, int64_t min_graph_frames = 0);
     void release_encode_graph();
     void release_runtime_graphs();
 

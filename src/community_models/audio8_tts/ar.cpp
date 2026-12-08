@@ -2274,7 +2274,10 @@ public:
         runtime_.reset();
     }
 
-    Audio8TtsCodes generate(const Audio8TtsPrompt & prompt, const Audio8TtsGenerationOptions & options) {
+    Audio8TtsCodes generate(
+        const Audio8TtsPrompt & prompt,
+        const Audio8TtsGenerationOptions & options,
+        const Audio8TtsDualARRuntime::FrameCallback & on_frame) {
         ArkttsARProfile profile;
         const auto & assets = runtime_->assets();
         const auto & weights = runtime_->weights();
@@ -2331,6 +2334,7 @@ public:
             std::vector<int32_t> generated_frame_major;
             generated_frame_major.reserve(static_cast<size_t>(max_new_tokens * assets.config.fast.num_codebooks));
             for (size_t i = 1; i < frame.size(); ++i) generated_frame_major.push_back(frame[i]);
+            if (on_frame) on_frame(std::vector<int32_t>(frame.begin() + 1, frame.end()));
             ++profile.generated_frames;
             {
                 std::vector<int32_t> new_mat(static_cast<size_t>((cur_steps + 1) * (assets.config.fast.num_codebooks + 1)), 0);
@@ -2351,6 +2355,7 @@ public:
                 auto next_frame = sample_frame(logits_full, out.hidden, options, sample, true, profile);
                 if (next_frame.front() == im_end_id()) { ended_by_im_end = true; break; }
                 for (size_t i = 1; i < next_frame.size(); ++i) generated_frame_major.push_back(next_frame[i]);
+                if (on_frame) on_frame(std::vector<int32_t>(next_frame.begin() + 1, next_frame.end()));
                 ++profile.generated_frames;
                 std::vector<int32_t> new_mat(static_cast<size_t>((cur_steps + 1) * (assets.config.fast.num_codebooks + 1)), 0);
                 for (int64_t r = 0; r < assets.config.fast.num_codebooks + 1; ++r) {
@@ -2401,6 +2406,7 @@ public:
             return Audio8TtsCodes{{}, assets.config.fast.num_codebooks, 0};
         }
         append_frame(generated_frame_major, frame);
+        if (on_frame) on_frame(std::vector<int32_t>(frame.begin() + 1, frame.end()));
         ++profile.generated_frames;
         step_graph_->finish_prefill(prompt.steps);
         bool ended_by_im_end = false;
@@ -2415,6 +2421,7 @@ public:
                 break;
             }
             append_frame(generated_frame_major, frame);
+            if (on_frame) on_frame(std::vector<int32_t>(frame.begin() + 1, frame.end()));
             ++profile.generated_frames;
         }
         if (!ended_by_im_end && !generated_frame_major.empty()) {
@@ -3104,8 +3111,9 @@ Audio8TtsDualARRuntime::~Audio8TtsDualARRuntime() = default;
 
 Audio8TtsCodes Audio8TtsDualARRuntime::generate(
     const Audio8TtsPrompt & prompt,
-    const Audio8TtsGenerationOptions & options) {
-    return impl_->generate(prompt, options);
+    const Audio8TtsGenerationOptions & options,
+    const FrameCallback & on_frame) {
+    return impl_->generate(prompt, options, on_frame);
 }
 
 void Audio8TtsDualARRuntime::release_runtime_graphs() {

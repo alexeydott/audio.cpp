@@ -85,6 +85,7 @@ checkpoint or session setting, or leaves the optional value unset as described.
 | `max_tokens` | `int` | `1024` | Maximum semantic tokens to generate; default 1024. Zero selects the default. Declared range: minimum 0. |
 | `text_chunk_size` | `int` | `200` | Maximum characters per generated text chunk; default 200. Declared range: minimum 1. |
 | `text_chunk_mode` | `word_budget`, `tag_aware`, `japanese`, `endline` | `word_budget` | Framework text chunking mode. |
+| `stream_chunk_frames` | `int` | `0` | Streaming sessions only. When greater than zero, audio is sent every N codec frames (1 frame = 2048 samples, about 46 ms at 44.1 kHz) while a text chunk is still being generated, instead of once per text chunk. The last frame of every text chunk is the codec's terminal click; only in this mode the engine drops it. Zero or absent keeps the per-chunk behavior unchanged. Negative values are rejected. Declared range: minimum 0. |
 | `top_p` | `float` | `0.8` | Top-p sampling value in (0, 1]; default 0.8. Declared range: minimum 0.0, maximum 1.0. |
 | `top_k` | `int` | `30` | Top-k sampling value; default 30. Declared range: minimum 1. |
 | `temperature` | `float` | `0.8` | Semantic-token sampling temperature in (0, 2); default 0.8. Declared range: minimum 0.0, maximum 2.0. |

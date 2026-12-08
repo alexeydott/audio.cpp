@@ -1244,9 +1244,14 @@ public:
         return encode_graph_->run(audio);
     }
 
-    runtime::AudioBuffer decode(const Audio8TtsCodes & codes) {
+    runtime::AudioBuffer decode(const Audio8TtsCodes & codes, int64_t min_graph_frames) {
         if (decode_graph_ == nullptr || !decode_graph_->matches(codes.frames, execution_.backend(), threads_)) {
-            decode_graph_ = std::make_unique<DecodeGraph>(assets_, weights_, execution_, graph_arena_bytes_, codes.frames);
+            decode_graph_ = std::make_unique<DecodeGraph>(
+                assets_,
+                weights_,
+                execution_,
+                graph_arena_bytes_,
+                std::max(codes.frames, min_graph_frames));
         }
         return decode_graph_->run(codes);
     }
@@ -1293,8 +1298,8 @@ Audio8TtsCodes Audio8TtsCodecRuntime::encode_reference(const runtime::AudioBuffe
     return impl_->encode_reference(audio);
 }
 
-runtime::AudioBuffer Audio8TtsCodecRuntime::decode(const Audio8TtsCodes & codes) {
-    return impl_->decode(codes);
+runtime::AudioBuffer Audio8TtsCodecRuntime::decode(const Audio8TtsCodes & codes, int64_t min_graph_frames) {
+    return impl_->decode(codes, min_graph_frames);
 }
 
 void Audio8TtsCodecRuntime::release_encode_graph() {
