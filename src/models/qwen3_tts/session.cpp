@@ -466,8 +466,7 @@ Qwen3TTSSession::Qwen3TTSSession(
         talker_weights_,
         assets_->config.talker.max_position_embeddings,
         assets_->config.max_new_tokens);
-    const auto decoder_config = codecs::parse_qwen3_audio_tokenizer_decoder_config(
-        assets_->resources.parse_json("speech_tokenizer_config"));
+    const auto & decoder_config = assets_->speech_decoder_config;
     speech_decoder_code_groups_ = decoder_config.num_quantizers;
     if (decoder_plan.impl == "rknn") {
         if (perf.stateful_decoder) {

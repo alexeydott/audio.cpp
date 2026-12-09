@@ -207,6 +207,29 @@ In server configs, put the same keys and values in the model's `session_options`
 | `qwen3_tts.speech_decoder_constant_context_mb` | positive integer | `4` | Speech decoder constant tensor context. |
 | `qwen3_tts.exec_plan` | JSON object of component plans, encoded as a string | `{}` | `{"speech_decoder":{"impl":"rknn","artifacts":{"main":"/models/decoder.rknn","first":"/models/decoder-first.rknn","window":"/models/decoder-window.rknn"}}}` selects the NPU decoder and skips GGML decoder weights. `main` is required; `first` optionally uses a smaller engine for the first streaming group; `window` optionally streams with window semantics. No decoder-specific params. See [component execution plans](../build/rockchip-npu.md#component-execution-plans). |
 
+## qwentts.cpp GGUF files
+
+audio.cpp also reads the GGUF files written by qwentts.cpp, without conversion.
+
+- `--model` is the talker file (`general.architecture = qwen3-tts`), for example
+  `qwen-talker-1.7b-base-Q8_0.gguf`.
+- The codec is found automatically: it must be the only GGUF with
+  `general.architecture = qwen3-tts-tokenizer` in the same folder as the talker.
+  With none or several, loading fails with `needs exactly one qwentts.cpp codec GGUF`.
+- Only the Base variant is supported.
+- A LoRA given as a single `.safetensors` file has no `adapter_config.json`, so set it with
+  `qwen3_tts.lora=<path>` and the final B·A multiplier with `qwen3_tts.lora_scale=<value>`
+  (the same value as `--lora-scale` in qwentts.cpp).
+
+```bash
+audiocpp_cli --task tts --family qwen3_tts \
+  --model qwen-talker-1.7b-base-Q8_0.gguf --backend cuda --language russian \
+  --text "Привет, мир." --voice-ref voice.wav --reference-text "Текст эталона." \
+  --session-option qwen3_tts.lora=qwen-talker-1.7b-base-ru-stress-lora.safetensors \
+  --session-option qwen3_tts.lora_scale=2 \
+  --out out.wav
+```
+
 ## Rockchip NPU decoder
 
 The speech decoder stage can run on a Rockchip NPU through `librknnrt` instead

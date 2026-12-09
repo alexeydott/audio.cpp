@@ -129,8 +129,10 @@ public:
 
     bool can_load(const runtime::ModelLoadRequest & request) const override {
         try {
-            const auto package_spec = engine::model_spec::default_spec_path(family());
-            (void) engine::model_spec::load_resource_bundle(request.model_path, package_spec);
+            if (!is_qwentts_cpp_file(request.model_path)) {
+                const auto package_spec = engine::model_spec::default_spec_path(family());
+                (void) engine::model_spec::load_resource_bundle(request.model_path, package_spec);
+            }
             return !request.family_hint.has_value() || *request.family_hint == family();
         } catch (...) {
             return false;
@@ -144,6 +146,9 @@ public:
         inspection.metadata = metadata(*assets);
         inspection.capabilities = capabilities(*assets);
         inspection.cli = cli(*assets);
+        if (assets->qwentts_cpp) {
+            return inspection;
+        }
         const auto package_spec = engine::model_spec::default_spec_path(family());
         inspection.discovered_configs = runtime::discover_named_assets_from_package_spec(
             request.model_path,

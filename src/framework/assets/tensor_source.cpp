@@ -826,6 +826,7 @@ public:
             // dimensions are the GGUF ones, and the rank restores the trailing size-1 axes
             // that ggml_n_dims() drops.
             const bool has_exact_ranks = ranks_key >= 0;
+            exact_ranks_ = has_exact_ranks;
             const bool has_exact_shapes = has_exact_ranks && shapes_key >= 0;
             if ((shapes_key >= 0 && !has_exact_ranks) ||
                 (has_exact_ranks &&
@@ -951,7 +952,7 @@ public:
         TensorStorageType storage_type,
         const std::vector<int64_t> & expected_shape) const override {
         const auto & info = require_info(name);
-        validate_expected_shape(name, info.shape, expected_shape);
+        validate_gguf_shape(name, info.shape, expected_shape);
         const auto shape = shape_from_dims(expected_shape);
         const ggml_type type = ggml_type_for_tensor_storage(resolve_tensor_storage_type(*this, name, storage_type));
         auto lock = lock_storage();
@@ -980,10 +981,11 @@ public:
         std::string_view name,
         const std::optional<std::vector<int64_t>> & expected_shape) const override {
         const auto tensor = require_tensor_data(name);
-        validate_expected_shape(name, tensor.metadata.shape, expected_shape);
-        const auto physical_shape = tensor.metadata.shape.empty()
+        validate_gguf_shape(name, tensor.metadata.shape, expected_shape);
+        const auto & decoded_shape = expected_shape.has_value() ? *expected_shape : tensor.metadata.shape;
+        const auto physical_shape = decoded_shape.empty()
             ? shape_from_dims({1})
-            : shape_from_dims(tensor.metadata.shape);
+            : shape_from_dims(decoded_shape);
         return decode_tensor_data_f32(
             name,
             TensorData{physical_shape, require_info(name).type, tensor.bytes});
@@ -1010,6 +1012,24 @@ public:
     }
 
 private:
+    void validate_gguf_shape(
+        std::string_view name,
+        const std::vector<int64_t> & actual_shape,
+        const std::optional<std::vector<int64_t>> & expected_shape) const {
+        if (!exact_ranks_ && expected_shape.has_value() && expected_shape->size() > actual_shape.size()) {
+            const size_t extra = expected_shape->size() - actual_shape.size();
+            const bool leading_ones = std::all_of(
+                expected_shape->begin(), expected_shape->begin() + static_cast<std::ptrdiff_t>(extra),
+                [](int64_t dim) { return dim == 1; });
+            if (leading_ones &&
+                std::equal(actual_shape.begin(), actual_shape.end(),
+                           expected_shape->begin() + static_cast<std::ptrdiff_t>(extra))) {
+                return;
+            }
+        }
+        validate_expected_shape(name, actual_shape, expected_shape);
+    }
+
     const GgufTensorInfo & require_info(std::string_view name) const {
         const auto it = info_by_name_.find(std::string(name));
         if (it == info_by_name_.end()) throw std::runtime_error("missing tensor: " + std::string(name));
@@ -1029,6 +1049,7 @@ private:
     size_t data_begin_ = 0;
     std::vector<GgufTensorInfo> infos_;
     std::unordered_map<std::string, size_t> info_by_name_;
+    bool exact_ranks_ = false;
     // Sessions share this source, including lazy remapping and storage release.
     const bool synchronized_access_;
     mutable std::mutex storage_mutex_;

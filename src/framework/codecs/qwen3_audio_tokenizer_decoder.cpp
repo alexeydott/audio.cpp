@@ -342,6 +342,10 @@ std::vector<float> normalized_codebook(
     const std::string & prefix,
     int64_t size,
     int64_t dim) {
+    // A codebook stored divided out (qwentts.cpp) is read as is.
+    if (source.has_tensor(prefix + "embedding")) {
+        return source.require_f32(prefix + "embedding", {size, dim});
+    }
     const auto cluster_usage = source.require_f32(prefix + "cluster_usage", {size});
     const auto embedding_sum = source.require_f32(prefix + "embedding_sum", {size, dim});
     std::vector<float> embedding(embedding_sum.size(), 0.0F);

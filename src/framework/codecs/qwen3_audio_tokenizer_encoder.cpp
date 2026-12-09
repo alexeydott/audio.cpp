@@ -471,22 +471,31 @@ std::shared_ptr<const Qwen3SpeechTokenizerEncoderWeights> load_weights(
         1,
         false);
 
-    CodebookWeights semantic;
-    semantic.cluster_usage = source.require_f32(
-        "encoder.quantizer.semantic_residual_vector_quantizer.layers.0.codebook.cluster_usage",
-        {2048});
-    semantic.embedding_sum = source.require_f32(
-        "encoder.quantizer.semantic_residual_vector_quantizer.layers.0.codebook.embed_sum",
-        {2048, 256});
-    weights->semantic_codebooks.push_back(std::move(semantic));
+    // A codebook stored divided out (qwentts.cpp) is the embedding itself, with a usage of one; such a file keeps
+    // only the acoustic layers the codec uses.
+    const auto load_codebook = [&](const std::string & prefix) {
+        CodebookWeights codebook;
+        if (source.has_tensor(prefix + "embed")) {
+            codebook.cluster_usage.assign(2048, 1.0F);
+            codebook.embedding_sum = source.require_f32(prefix + "embed", {2048, 256});
+        } else {
+            codebook.cluster_usage = source.require_f32(prefix + "cluster_usage", {2048});
+            codebook.embedding_sum = source.require_f32(prefix + "embed_sum", {2048, 256});
+        }
+        return codebook;
+    };
+    const std::string semantic_prefix =
+        "encoder.quantizer.semantic_residual_vector_quantizer.layers.0.codebook.";
+    const bool divided_out = source.has_tensor(semantic_prefix + "embed");
+    weights->semantic_codebooks.push_back(load_codebook(semantic_prefix));
 
     for (int layer = 0; layer < 31; ++layer) {
         const std::string prefix =
             "encoder.quantizer.acoustic_residual_vector_quantizer.layers." + std::to_string(layer) + ".codebook.";
-        CodebookWeights acoustic;
-        acoustic.cluster_usage = source.require_f32(prefix + "cluster_usage", {2048});
-        acoustic.embedding_sum = source.require_f32(prefix + "embed_sum", {2048, 256});
-        weights->acoustic_codebooks.push_back(std::move(acoustic));
+        if (divided_out && layer >= kValidQuantizers - 1 && !source.has_tensor(prefix + "embed")) {
+            break;
+        }
+        weights->acoustic_codebooks.push_back(load_codebook(prefix));
     }
 
     weights->store->upload();

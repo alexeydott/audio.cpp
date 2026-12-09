@@ -544,6 +544,7 @@ add_library(engine_core OBJECT
     src/framework/assets/onnx_model.cpp
     src/framework/assets/tensor_source.cpp
     src/framework/assets/transcribe_cpp_gguf.cpp
+    src/framework/assets/qwentts_cpp_gguf.cpp
     src/framework/assets/gguf_metadata.cpp
     src/framework/assets/weight_norm_folding.cpp
     src/framework/assets/weight_adapter.cpp

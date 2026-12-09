@@ -2,6 +2,7 @@
 
 #include "engine/framework/assets/resource_bundle.h"
 #include "engine/framework/assets/tensor_source.h"
+#include "engine/framework/tokenizers/llama_bpe.h"
 #include "engine/models/qwen3_tts/types.h"
 
 #include <cstdint>
@@ -86,7 +87,15 @@ struct Qwen3TTSAssets {
     Qwen3TTSConfig config;
     std::shared_ptr<const assets::TensorSource> model_weights;
     std::shared_ptr<const assets::TensorSource> speech_tokenizer_weights;
+    codecs::Qwen3AudioTokenizerDecoderConfig speech_decoder_config;
+    // A qwentts.cpp file pair carries the text vocabulary in its metadata and the LoRA keys of its talker layers
+    // without the checkpoint prefix; a package keeps both as files.
+    bool qwentts_cpp = false;
+    std::optional<tokenizers::LlamaBpeGgufVocabulary> text_vocabulary;
 };
+
+// A qwentts.cpp talker GGUF (qwen-talker-*.gguf), read with the codec GGUF beside it in place of a package.
+bool is_qwentts_cpp_file(const std::filesystem::path & path);
 
 std::shared_ptr<const Qwen3TTSAssets> load_qwen3_tts_assets(const std::filesystem::path & model_path);
 

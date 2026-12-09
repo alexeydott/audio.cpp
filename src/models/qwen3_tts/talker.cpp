@@ -486,7 +486,11 @@ std::vector<float> lookup_rows(
         } else if (table.type == GGML_TYPE_BF16) {
             ggml_bf16_to_fp32_row(reinterpret_cast<const ggml_bf16_t *>(src), dst, dim);
         } else {
-            throw std::runtime_error("Qwen3 talker embedding table must be f32, f16, or bf16");
+            const ggml_type_traits * traits = ggml_get_type_traits(table.type);
+            if (traits == nullptr || traits->to_float == nullptr) {
+                throw std::runtime_error("Qwen3 talker embedding table type has no float conversion");
+            }
+            traits->to_float(src, dst, dim);
         }
     }
     return output;
