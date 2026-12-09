@@ -4,6 +4,9 @@
 # Put those tests in models.cmake under ENGINE_BUILD_MODEL_TESTS.
 # Included only when ENGINE_BUILD_TESTS is enabled.
 
+# asr_chunk_progress_log
+add_engine_test(asr_chunk_progress_log_test tests/unittests/test_asr_chunk_progress_log.cpp)
+
 # asr_graph_capacity
 add_engine_test(asr_graph_capacity_test tests/unittests/test_asr_graph_capacity.cpp)
 
@@ -220,6 +223,7 @@ endif()
 # Text tokenization (Irodori-TTS)
 if (irodori_tts IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(irodori_text_tokenizer_test tests/irodori_tts/test_text_tokenizer.cpp)
+    add_engine_test(irodori_duration_noise_test tests/irodori_tts/test_duration_noise.cpp)
 endif()
 
 # kaldi_fbank_sparse

@@ -995,6 +995,28 @@ audiocpp_add_model(ast_audioset
         engine::models::ast_audioset::make_ast_audioset_loader
 )
 
+audiocpp_add_model(dbs
+    SOURCES
+        src/models/dbs/assets.cpp
+        src/models/dbs/graph.cpp
+        src/models/dbs/separator.cpp
+        src/models/dbs/runtime.cpp
+        src/models/dbs/session.cpp
+    INCLUDES
+        engine/models/dbs/session.h
+    LOADERS
+        engine::models::dbs::make_dbs_loader
+)
+
+# Reuse the build's existing cuDNN dependency; ordinary CUDA/CPU builds retain GGML LSTMs.
+if (TARGET engine_model_dbs AND ENGINE_ENABLE_CUDA AND GGML_CUDA_CUDNN_CONV2D)
+    find_package(CUDAToolkit REQUIRED)
+    target_sources(engine_model_dbs PRIVATE src/models/dbs/lstm_cudnn.cpp)
+    target_include_directories(engine_model_dbs PRIVATE ${CUDNN_INCLUDE_DIR})
+    target_compile_definitions(engine_model_dbs PRIVATE ENGINE_DBS_CUDNN=1)
+    target_link_libraries(engine_model_dbs PRIVATE CUDA::cudart ${CUDNN_LIBRARY})
+endif()
+
 audiocpp_add_model(roformer
     SOURCES
         src/models/roformer/assets.cpp
@@ -2397,6 +2419,7 @@ audiocpp_add_model(irodori_tts
         src/models/irodori_tts/condition_encoder.cpp
         src/models/irodori_tts/duration.cpp
         src/models/irodori_tts/mf_dit.cpp
+        src/models/irodori_tts/noise.cpp
         src/models/irodori_tts/rf_dit.cpp
         src/models/irodori_tts/session.cpp
         src/models/irodori_tts/tokenizer_text.cpp
@@ -2407,6 +2430,10 @@ audiocpp_add_model(irodori_tts
     OBJECT_LIBRARIES
         utf8proc_vendor
 )
+if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    # Keep multiply-add rounding identical to torch's CPU noise kernel.
+    set_source_files_properties(src/models/irodori_tts/noise.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+endif()
 
 audiocpp_add_model(index_tts2
     SOURCES
