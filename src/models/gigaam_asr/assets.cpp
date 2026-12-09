@@ -270,6 +270,19 @@ std::shared_ptr<const GigaAMAssets> load_transcribe_cpp_assets(const std::filesy
     filterbank.shape = {z.features, bins};
     filterbank.values = out->source->require_f32("frontend.mel_filterbank", {z.features, bins});
     out->frontend = std::make_unique<GigaAMFrontend>(stft, window, std::move(filterbank));
+    // transcribe.cpp packages carry no streaming config. Their Zapformer checkpoints, GigaAM-v4 and Multilingual-v2,
+    // are dual-mode with one config.json: chunk_size [-1, 4, 8, 16], window_size [32, 0] for each chunk,
+    // streaming.contexts 160/320/640 ms with left_context 32.
+    const int64_t frame_ms = 1000 * stft.hop_length * 4 / 16000;
+    for (const int64_t ms : {160, 320, 640}) {
+        GigaAMAssets::StreamContext c;
+        c.future_context_ms = ms;
+        c.encoder.chunk = ms / frame_ms;
+        c.encoder.left_context = 32;
+        c.encoder.window_left = 32;
+        c.encoder.window_right = 0;
+        out->stream_contexts.push_back(c);
+    }
     return out;
 }
 
