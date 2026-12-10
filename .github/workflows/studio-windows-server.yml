@@ -7,6 +7,11 @@ on:
         description: Full source commit to build
         required: true
         type: string
+      backend:
+        description: Windows backend to package
+        type: choice
+        default: all
+        options: [all, cuda13, cuda12, vulkan, cpu]
 
 permissions:
   contents: read
@@ -17,29 +22,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - backend: cuda13
-            preset: cuda
-            toolkit: '13.3.0'
-            archs: '75;80;86;89;90;100;120'
-          - backend: cuda12
-            preset: cuda
-            toolkit: '12.9.1'
-            archs: '52;61;70;75;80;86;89;90;120'
-          - backend: vulkan
-            preset: vulkan
-          - backend: cpu
-            preset: cpu
+        backend: ${{ fromJSON(inputs.backend == 'all' && '["cuda13","cuda12","vulkan","cpu"]' || format('["{0}"]', inputs.backend)) }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.revision }}
-      - if: matrix.toolkit
+      - if: startsWith(matrix.backend, 'cuda')
         uses: Jimver/cuda-toolkit@v0.2.36
         with:
-          cuda: ${{ matrix.toolkit }}
+          cuda: ${{ matrix.backend == 'cuda13' && '13.3.0' || '12.9.1' }}
           method: local
-      - if: matrix.preset == 'vulkan'
+      - if: matrix.backend == 'vulkan'
         env:
           VULKAN_VERSION: '1.4.357.0'
         run: |
@@ -52,17 +45,33 @@ jobs:
       - name: Build and package
         env:
           BACKEND: ${{ matrix.backend }}
-          PRESET: ${{ matrix.preset }}
-          CUDA_ARCHS: ${{ matrix.archs }}
         run: |
           $revision = git rev-parse --short=8 HEAD
-          $preset = "windows-$env:PRESET-release"
+          $preset = "windows-$env:BACKEND-release"
           $buildArgs = @{}
-          if ($env:CUDA_ARCHS) { $buildArgs.CudaArchitectures = $env:CUDA_ARCHS }
+          $cudaDlls = switch ($env:BACKEND) {
+            'cuda13' {
+              $buildArgs.CudaArchitectures = '75;80;86;89;90;100;120'
+              'cudart64_13.dll', 'cublas64_13.dll', 'cublasLt64_13.dll', 'cufft64_12.dll'
+            }
+            'cuda12' {
+              $buildArgs.CudaArchitectures = '52;61;70;75;80;86;89;90;120'
+              'cudart64_12.dll', 'cublas64_12.dll', 'cublasLt64_12.dll', 'cufft64_11.dll'
+            }
+          }
+          if ($cudaDlls) {
+            $preset = 'windows-cuda-release'
+            $cudaDirs = foreach ($dll in $cudaDlls) {
+              $path = @('bin/x64', 'bin', 'lib') | ForEach-Object { Join-Path $env:CUDA_PATH "$_/$dll" } |
+                Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+              if (!$path) { throw "CUDA runtime $dll is missing under $env:CUDA_PATH" }
+              Write-Host "CUDA runtime: $path"
+              Split-Path -Parent $path
+            }
+            $env:Path = (@($cudaDirs | Select-Object -Unique) + @($env:Path)) -join [IO.Path]::PathSeparator
+          }
           ./scripts/build_windows.ps1 -Preset $preset -Target audiocpp_server -DeploymentBuild -CpuArch all -Llamafile OFF -Version $revision @buildArgs
           $bin = "build/$preset/bin"
-          $version = & "$bin/audiocpp_server.exe" --version | Select-Object -First 1
-          if ($version -ne "audio.cpp $revision") { throw "Unexpected version: $version" }
           $dist = New-Item -ItemType Directory -Path dist
           Copy-Item "$bin/audiocpp_server.exe", "$bin/ggml*.dll", LICENSE $dist
           $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
@@ -76,6 +85,17 @@ jobs:
             Where-Object Name -Match '^(msvcp140|vcruntime140|vcomp140)' | Copy-Item -Destination $dist
           foreach ($dll in 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'vcomp140.dll') {
             if (!(Test-Path (Join-Path $dist $dll))) { throw "The Windows archive is missing $dll" }
+          }
+          $version = & "$dist/audiocpp_server.exe" --version | Select-Object -First 1
+          if ($LASTEXITCODE -ne 0 -or $version -ne "audio.cpp $revision") {
+            $exitCode = $LASTEXITCODE
+            $dumpbin = Get-Command dumpbin.exe -ErrorAction SilentlyContinue
+            if ($dumpbin) {
+              foreach ($file in Get-ChildItem $dist -Include 'audiocpp_server.exe', 'ggml-cuda.dll' -Recurse) {
+                & $dumpbin.Source /dependents $file.FullName
+              }
+            }
+            throw "Packaged audiocpp_server --version exited $exitCode (output: $version)"
           }
           Compress-Archive -Path dist/* -DestinationPath "audiocpp-server-win-$env:BACKEND-x64.zip"
       - uses: actions/upload-artifact@v4
