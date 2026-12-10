@@ -1,0 +1,78 @@
+name: Studio Windows server
+
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Full source commit to build
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - backend: cuda13
+            preset: cuda
+            toolkit: '13.3.0'
+            archs: '75;80;86;89;90;100;120'
+          - backend: cuda12
+            preset: cuda
+            toolkit: '12.9.1'
+            archs: '52;61;70;75;80;86;89;90;120'
+          - backend: vulkan
+            preset: vulkan
+          - backend: cpu
+            preset: cpu
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.revision }}
+      - if: matrix.toolkit
+        uses: Jimver/cuda-toolkit@v0.2.36
+        with:
+          cuda: ${{ matrix.toolkit }}
+          method: local
+      - if: matrix.preset == 'vulkan'
+        env:
+          VULKAN_VERSION: '1.4.357.0'
+        run: |
+          $installer = "$env:RUNNER_TEMP/VulkanSDK-Installer.exe"
+          $url = "https://sdk.lunarg.com/sdk/download/$env:VULKAN_VERSION/windows/vulkansdk-windows-X64-$env:VULKAN_VERSION.exe"
+          Invoke-WebRequest $url -OutFile $installer
+          $install = Start-Process $installer '--accept-licenses --default-answer --confirm-command install' -Wait -PassThru -WindowStyle Hidden
+          if ($install.ExitCode -ne 0) { throw "Vulkan SDK installation failed ($($install.ExitCode))" }
+          Add-Content $env:GITHUB_ENV "VULKAN_SDK=C:\VulkanSDK\$env:VULKAN_VERSION"
+      - name: Build and package
+        env:
+          BACKEND: ${{ matrix.backend }}
+          PRESET: ${{ matrix.preset }}
+          CUDA_ARCHS: ${{ matrix.archs }}
+        run: |
+          $revision = git rev-parse --short=8 HEAD
+          $preset = "windows-$env:PRESET-release"
+          $buildArgs = @{}
+          if ($env:CUDA_ARCHS) { $buildArgs.CudaArchitectures = $env:CUDA_ARCHS }
+          ./scripts/build_windows.ps1 -Preset $preset -Target audiocpp_server -DeploymentBuild -CpuArch all -Llamafile OFF -Version $revision @buildArgs
+          $bin = "build/$preset/bin"
+          $version = & "$bin/audiocpp_server.exe" --version | Select-Object -First 1
+          if ($version -ne "audio.cpp $revision") { throw "Unexpected version: $version" }
+          $dist = New-Item -ItemType Directory -Path dist
+          Copy-Item "$bin/audiocpp_server.exe", "$bin/ggml*.dll", LICENSE $dist
+          $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
+          $vs = & $vswhere -latest -property installationPath
+          $redist = Get-ChildItem "$vs/VC/Redist/MSVC" -Directory | Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+          Get-ChildItem "$($redist.FullName)/x64/Microsoft.VC143.CRT/*.dll", "$($redist.FullName)/x64/Microsoft.VC143.OPENMP/*.dll" |
+            Where-Object Name -Match '^(msvcp140|vcruntime140|vcomp140)' | Copy-Item -Destination $dist
+          Compress-Archive -Path dist/* -DestinationPath "audiocpp-server-win-$env:BACKEND-x64.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: audiocpp-server-win-${{ matrix.backend }}-x64
+          path: audiocpp-server-win-${{ matrix.backend }}-x64.zip
+          if-no-files-found: error
