@@ -189,6 +189,12 @@ function Find-VsNinja {
 
 function Find-WindowsKitTool {
     param([Parameter(Mandatory = $true)][string]$Name)
+    $registeredRoot = Get-ItemPropertyValue -Path 'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots' `
+        -Name KitsRoot10 -ErrorAction SilentlyContinue
+    if ($registeredRoot) {
+        $tool = Find-FirstFile @((Join-Path $registeredRoot "bin\*\x64\$Name"))
+        if ($tool -ne "") { return $tool }
+    }
     return Find-FirstFile @(
         "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\$Name",
         "C:\Program Files\Windows Kits\10\bin\*\x64\$Name"
