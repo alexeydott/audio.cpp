@@ -24,7 +24,7 @@ if [ "${1:-}" = "--inside" ]; then
     export CCACHE_DIR=/cache/ccache CCACHE_MAXSIZE=20G
     for language in C CXX CUDA; do
       launcher="CMAKE_${language}_COMPILER_LAUNCHER"
-      if [[ ! -v $launcher ]]; then
+      if ! printenv "$launcher" >/dev/null; then
         export "$launcher=ccache"
       fi
     done
