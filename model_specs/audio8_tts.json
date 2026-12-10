@@ -62,6 +62,14 @@
         "default": 1024
       },
       {
+        "name": "stream_chunk_frames",
+        "type": "int",
+        "required": false,
+        "default": 0,
+        "min": 0,
+        "description": "In streaming sessions, emit a piece every N codec frames and remove the terminal codec frame. Zero emits a complete text chunk at a time."
+      },
+      {
         "name": "text_chunk_size",
         "type": "int",
         "description": "Maximum characters per generated text chunk; default 200.",
