@@ -67,9 +67,16 @@ jobs:
           Copy-Item "$bin/audiocpp_server.exe", "$bin/ggml*.dll", LICENSE $dist
           $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
           $vs = & $vswhere -latest -property installationPath
-          $redist = Get-ChildItem "$vs/VC/Redist/MSVC" -Directory | Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+          $redist = Get-ChildItem "$vs/VC/Redist/MSVC" -Directory |
+            Where-Object Name -Match '^\d+(\.\d+){1,3}$' |
+            Where-Object { Test-Path "$($_.FullName)/x64/Microsoft.VC143.CRT" } |
+            Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+          if (!$redist) { throw "Visual Studio C++ Redistributable not found under $vs" }
           Get-ChildItem "$($redist.FullName)/x64/Microsoft.VC143.CRT/*.dll", "$($redist.FullName)/x64/Microsoft.VC143.OPENMP/*.dll" |
             Where-Object Name -Match '^(msvcp140|vcruntime140|vcomp140)' | Copy-Item -Destination $dist
+          foreach ($dll in 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'vcomp140.dll') {
+            if (!(Test-Path (Join-Path $dist $dll))) { throw "The Windows archive is missing $dll" }
+          }
           Compress-Archive -Path dist/* -DestinationPath "audiocpp-server-win-$env:BACKEND-x64.zip"
       - uses: actions/upload-artifact@v4
         with:
