@@ -141,8 +141,9 @@ std::shared_ptr<const Assets> load_onnx_assets(const std::filesystem::path & pat
             }
         }
     }
-    for (const auto & [name, initializer] : model->initializers) {
-        const bool routed = std::any_of(routes.begin(), routes.end(), [&](const auto & entry) {
+    for (const auto & initializer : model->initializers) {
+        const auto & name = initializer.first;
+        const bool routed = std::any_of(routes.begin(), routes.end(), [&name](const auto & entry) {
             return entry.second.initializer == name;
         });
         if (!routed) {
